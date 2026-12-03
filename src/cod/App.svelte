@@ -1,1212 +1,159 @@
 <script lang="ts">
-  import type { Attachment } from 'svelte/attachments';
   import cod from '../assets/cod-animation.webp';
-  import firefoxIcon from '../assets/firefox.svg';
-  import opencodeIcon from '../assets/opencode.svg';
-  import prismIcon from '../assets/prism-launcher.svg';
-  import type { SpawnSession } from './spawn';
   import TerminalWindow from './TerminalWindow.svelte';
   import {
     type TerminalLine,
     type TerminalWindow as TerminalWindowModel,
   } from './terminal';
-
-  type RemoteWindow = {
-    id: string;
-    title: string;
-  };
-
-  type ScreenSize = {
-    width: number;
-    height: number;
-  };
-
-  type TaskTerminalOptions = {
-    id: string;
-    title: string;
-    command: string;
-    args?: string[];
-    env?: Record<string, string | number>;
-    type?: 'normal' | 'echopty';
-    track?: boolean;
-    onOutput?: (stream: TerminalLine['stream'], text: string) => void;
-    onSuccess?: () => void;
-    onFailure?: (error: Error) => void;
-  };
+  import {
+    BOOT_STEPS,
+    CodBootError,
+    UNKERNEL_VERSION,
+    bootUnkernel,
+    readConfig,
+    shutdown,
+    type BootResult,
+    type BootStepId,
+    type CodUnkernelConfig,
+    type DisplayMode,
+    type SdkLike,
+    type StepState,
+    type UnkernelPty,
+    type UnkernelVm,
+  } from './unkernel';
 
   type Props = {
-    uid: string;
     appWindow: Window;
-    session: SpawnSession;
   };
 
-  const NOVNC_SCRIPT_URL = 'https://static1.codehs.com/lib/noVNC/noVNC.js';
-  const REMOTE_DISPLAY_MAX_WIDTH = 1920;
-  const REMOTE_DISPLAY_MAX_HEIGHT = 1080;
-  const REMOTE_WINDOWS = 'COD_WINDOWS ';
-  const RELATIVE_MOUSE_ID = 'task-relative-mouse';
-  const desktopEnvCommand = String.raw`export DISPLAY=:99
-export XDG_RUNTIME_DIR="$HOME/.local/run"
-mkdir -p "$XDG_RUNTIME_DIR"
-chmod 700 "$XDG_RUNTIME_DIR"
-if [ -r "$HOME/.cod-desktop-env" ]; then
-  . "$HOME/.cod-desktop-env"
-fi
-export NO_AT_BRIDGE=1
-export GTK_A11Y=none
-export GTK_MODULES=
-export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"`;
-  const withDesktopEnv = (command: string) =>
-    `${desktopEnvCommand}\n${command}`;
-  const firefoxInstallCommand = String.raw`set -euo pipefail
-echo "Installing Firefox..."
-export PATH="$HOME/.local/bin:$PATH"
-BIN_DIR="$HOME/.local/bin"
-APP_DIR="$HOME/.local"
-APPLICATIONS_DIR="$HOME/.local/share/applications"
-mkdir -p "$BIN_DIR" "$APP_DIR" "$APPLICATIONS_DIR"
-BROWSER="$APP_DIR/firefox/firefox"
-BROWSER_BIN="$APP_DIR/firefox/firefox-bin"
-DESKTOP_FILE="$APPLICATIONS_DIR/firefox.desktop"
+  let { appWindow }: Props = $props();
 
-if [ ! -x "$BROWSER" ]; then
-  ARCHIVE="/tmp/firefox.tar.xz"
-  EXTRACT_DIR="$(mktemp -d "$APP_DIR/firefox-install.XXXXXX")"
-  URL="https://download.mozilla.org/?product=firefox-latest-ssl&os=linux64&lang=en-US"
-  cleanup() {
-    rm -rf "$EXTRACT_DIR"
+  const CONSOLE_ID = 'console';
+  const BOOT_TASK_ID = 'task-boot';
+  const MAX_SHELLS = 9;
+  /** This load's config (localStorage `cod-unkernel`), read once. */
+  // svelte-ignore state_referenced_locally
+  const config: CodUnkernelConfig = readConfig(appWindow);
+
+  type Phase = 'booting' | 'running' | 'off' | 'error';
+  type StepView = { state: StepState; detail?: string; ms?: number };
+  type ExitInfo = { code: number; reason: string; kind: string };
+
+  function makeSteps(): Record<BootStepId, StepView> {
+    const out = {} as Record<BootStepId, StepView>;
+    for (const step of BOOT_STEPS) out[step.id] = { state: 'pending' };
+    return out;
   }
-  trap cleanup EXIT
-  echo "Downloading Firefox from Mozilla..."
-  curl -L --fail --retry 2 --max-time 90 -o "$ARCHIVE" "$URL"
-  echo "Extracting Firefox..."
-  tar -xf "$ARCHIVE" -C "$EXTRACT_DIR"
-  rm -rf "$APP_DIR/firefox"
-  mv "$EXTRACT_DIR/firefox" "$APP_DIR/firefox"
-fi
 
-ln -sfn "$BROWSER" "$BIN_DIR/firefox"
-cat > "$DESKTOP_FILE" <<EOF
-[Desktop Entry]
-Encoding=UTF-8
-Version=1.0
-Type=Application
-NoDisplay=true
-Exec=$BROWSER_BIN %u
-Name=Firefox
-Comment=Custom definition for Firefox
-Icon=$APP_DIR/firefox/browser/chrome/icons/default/default128.png
-MimeType=x-scheme-handler/http;x-scheme-handler/https;x-scheme-handler/chrome;text/html;application/x-extension-htm;application/x-extension-html;application/x-extension-shtml;application/xhtml+xml;application/x-extension-xhtml;application/x-extension-xht;
-StartupWMClass=firefox
-EOF
-chmod 644 "$DESKTOP_FILE"
-mkdir -p "$HOME/.config"
-MIMEAPPS="$HOME/.config/mimeapps.list"
-cat > "$MIMEAPPS" <<EOF
-[Default Applications]
-x-scheme-handler/http=firefox.desktop
-x-scheme-handler/https=firefox.desktop
-x-scheme-handler/chrome=firefox.desktop
-text/html=firefox.desktop
-application/x-extension-htm=firefox.desktop
-application/x-extension-html=firefox.desktop
-application/x-extension-shtml=firefox.desktop
-application/xhtml+xml=firefox.desktop
-application/x-extension-xhtml=firefox.desktop
-application/x-extension-xht=firefox.desktop
+  const consoleTitle = (name: string | null): string =>
+    name === 'alpine' ? 'Alpine' : (name ?? 'Shell');
 
-[Added Associations]
-x-scheme-handler/http=firefox.desktop;
-x-scheme-handler/https=firefox.desktop;
-x-scheme-handler/chrome=firefox.desktop;
-text/html=firefox.desktop;
-application/x-extension-htm=firefox.desktop;
-application/x-extension-html=firefox.desktop;
-application/x-extension-shtml=firefox.desktop;
-application/xhtml+xml=firefox.desktop;
-application/x-extension-xhtml=firefox.desktop;
-application/x-extension-xht=firefox.desktop;
-EOF
+  const hostOf = (url: string): string => {
+    try {
+      return new URL(url).host;
+    } catch {
+      return url;
+    }
+  };
 
-"$BROWSER" --version
-echo "Firefox is ready: $BROWSER"
-`;
-  const prismInstallCommand = String.raw`set -euo pipefail
-echo "Installing Prism Launcher..."
-RELEASE_API="https://api.github.com/repos/PrismLauncher/PrismLauncher/releases/latest"
-FALLBACK_URL="https://github.com/PrismLauncher/PrismLauncher/releases/download/11.0.2/PrismLauncher-Linux-Qt6-Portable-11.0.2.tar.gz"
-APP_ROOT="$HOME/.local/prism"
-BIN_DIR="$HOME/.local/bin"
-EXTRACT_DIR="$APP_ROOT/portable"
-LAUNCHER="$BIN_DIR/prismlauncher"
-mkdir -p "$APP_ROOT" "$BIN_DIR"
+  let phase = $state<Phase>('booting');
+  let steps = $state<Record<BootStepId, StepView>>(makeSteps());
+  let bootInfo = $state<{
+    ms: number;
+    distro: string | null;
+    memoryMiB: number;
+    dataDisk: boolean;
+  } | null>(null);
+  let bootError = $state<{
+    title: string;
+    message: string;
+    problems: string[];
+    hint?: string;
+  } | null>(null);
+  let exitInfo = $state<ExitInfo | null>(null);
+  let bootScreenGone = $state(false);
+  let systemOpen = $state(false);
 
-URL="${'$'}{PRISM_URL:-}"
-if [ -z "$URL" ]; then
-  RELEASE_JSON="$APP_ROOT/latest-release.json"
-  if curl -L --fail --max-time 30 -H "User-Agent: prism-bootstrap/1" -o "$RELEASE_JSON" "$RELEASE_API"; then
-    URL="$(tr ',' '\n' < "$RELEASE_JSON" | sed -n 's/.*"browser_download_url": "\(https:[^"]*PrismLauncher-Linux-Qt6-Portable-[^"]*\.tar\.gz\)".*/\1/p' | sed -n '1p')"
-    if [ -z "$URL" ]; then
-      URL="$(tr ',' '\n' < "$RELEASE_JSON" | sed -n 's/.*"browser_download_url": "\(https:[^"]*PrismLauncher-Linux-x86_64\.AppImage\)".*/\1/p' | sed -n '1p')"
-    fi
-  else
-    echo "Could not look up latest Prism release"
-  fi
-fi
-URL="${'$'}{URL:-$FALLBACK_URL}"
-ARCHIVE_NAME="${'$'}{URL%%\?*}"
-ARCHIVE="$APP_ROOT/${'$'}{ARCHIVE_NAME##*/}"
-
-if [ ! -s "$ARCHIVE" ] || [ "$(wc -c < "$ARCHIVE")" -lt 1048576 ]; then
-  echo "Downloading Prism from $URL"
-  TMP="$ARCHIVE.download"
-  rm -f "$TMP"
-  curl -L --fail --max-time 240 -H "User-Agent: prism-bootstrap/1" -o "$TMP" "$URL"
-  mv "$TMP" "$ARCHIVE"
-fi
-
-echo "Prism archive: $ARCHIVE $(wc -c < "$ARCHIVE")"
-rm -rf "$EXTRACT_DIR"
-mkdir -p "$EXTRACT_DIR"
-case "$ARCHIVE" in
-  *.AppImage)
-    chmod +x "$ARCHIVE"
-    (cd "$EXTRACT_DIR" && "$ARCHIVE" --appimage-extract)
-    ;;
-  *)
-    tar -xzf "$ARCHIVE" -C "$EXTRACT_DIR"
-    ;;
-esac
-
-PRISM=""
-for NAME in prismlauncher PrismLauncher prismlauncher.bin; do
-  PRISM="$(find "$EXTRACT_DIR" -type f -name "$NAME" -print -quit)"
-  if [ -n "$PRISM" ]; then
-    break
-  fi
-done
-if [ -z "$PRISM" ]; then
-  echo "Error: could not find Prism executable after extraction" >&2
-  exit 1
-fi
-chmod +x "$PRISM"
-printf '#!/bin/sh\nexec "%s" "$@"\n' "$PRISM" > "$LAUNCHER"
-chmod 755 "$LAUNCHER"
-"$LAUNCHER" --version
-echo "Prism is ready: $LAUNCHER"
-`;
-  const opencodeInstallCommand = String.raw`set -euo pipefail
-echo "Installing opencode..."
-URL="https://github.com/anomalyco/opencode/releases/latest/download/opencode-linux-x64.tar.gz"
-BIN_DIR="$HOME/.local/bin"
-APP_DIR="$HOME/.local/opencode"
-TARGET="$BIN_DIR/opencode"
-ARCHIVE="$(mktemp /tmp/opencode-linux-x64.XXXXXX.tar.gz)"
-EXTRACT_DIR="$(mktemp -d /tmp/opencode-install.XXXXXX)"
-mkdir -p "$BIN_DIR" "$APP_DIR"
-cleanup() {
-  rm -rf "$ARCHIVE" "$EXTRACT_DIR"
-}
-trap cleanup EXIT
-
-echo "Downloading latest opencode from $URL..."
-curl -L --fail --retry 2 --max-time 180 -o "$ARCHIVE" "$URL"
-
-echo "Extracting opencode..."
-tar -xzf "$ARCHIVE" -C "$EXTRACT_DIR"
-if [ ! -f "$EXTRACT_DIR/opencode" ]; then
-  echo "Error: opencode archive did not contain a root opencode executable" >&2
-  exit 1
-fi
-cp "$EXTRACT_DIR/opencode" "$TARGET"
-chmod 755 "$TARGET"
-"$TARGET" --version
-echo "opencode is ready: $TARGET"
-`;
-  const relativeMouseCommand = String.raw`set -euo pipefail
-export DISPLAY=:99
-for _ in $(seq 1 1200); do
-  if xdpyinfo -display :99 >/dev/null 2>&1; then
-    break
-  fi
-  sleep 0.5
-done
-xdpyinfo -display :99 >/dev/null
-HELPER="$(mktemp /tmp/cod-relative-mouse.XXXXXX.py)"
-trap 'rm -f "$HELPER"' EXIT
-cat > "$HELPER" <<'PY'
-import ctypes
-import sys
-
-x11 = ctypes.cdll.LoadLibrary('libX11.so.6')
-xtst = ctypes.cdll.LoadLibrary('libXtst.so.6')
-
-XErrorHandler = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p)
-XIOErrorHandler = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p)
-
-@XErrorHandler
-def handle_x_error(display, event):
-    print('Relative mouse X error', flush=True)
-    return 0
-
-@XIOErrorHandler
-def handle_x_io_error(display):
-    print('Relative mouse X IO error', flush=True)
-    return 0
-
-x11.XOpenDisplay.argtypes = [ctypes.c_char_p]
-x11.XOpenDisplay.restype = ctypes.c_void_p
-x11.XSync.argtypes = [ctypes.c_void_p, ctypes.c_int]
-x11.XSync.restype = ctypes.c_int
-x11.XSetErrorHandler.argtypes = [XErrorHandler]
-x11.XSetErrorHandler.restype = ctypes.c_void_p
-x11.XSetIOErrorHandler.argtypes = [XIOErrorHandler]
-x11.XSetIOErrorHandler.restype = ctypes.c_void_p
-xtst.XTestFakeRelativeMotionEvent.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_ulong]
-xtst.XTestFakeRelativeMotionEvent.restype = ctypes.c_int
-xtst.XTestFakeButtonEvent.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_int, ctypes.c_ulong]
-xtst.XTestFakeButtonEvent.restype = ctypes.c_int
-
-x11.XSetErrorHandler(handle_x_error)
-x11.XSetIOErrorHandler(handle_x_io_error)
-display = x11.XOpenDisplay(None)
-if not display:
-    raise SystemExit('could not open DISPLAY')
-
-print('Relative mouse helper ready', flush=True)
-
-def clamp(value):
-    return max(-2000, min(2000, int(value)))
-
-for line in sys.stdin:
-    parts = line.split()
-    if not parts:
-        continue
-    try:
-        if parts[0] == 'm' and len(parts) == 3:
-            dx = clamp(parts[1])
-            dy = clamp(parts[2])
-            if dx or dy:
-                xtst.XTestFakeRelativeMotionEvent(display, dx, dy, 0, 0)
-                x11.XSync(display, 0)
-        elif parts[0] == 'b' and len(parts) == 3:
-            button = max(1, min(7, int(parts[1])))
-            down = 1 if int(parts[2]) else 0
-            xtst.XTestFakeButtonEvent(display, button, down, 0)
-            x11.XSync(display, 0)
-    except Exception as exc:
-        print('Relative mouse input error:', type(exc).__name__, exc, flush=True)
-PY
-exec python3 -u "$HELPER"
-`;
-  const remoteProgram = String.raw`import json
-import os
-import shutil
-import subprocess
-import sys
-import threading
-import tempfile
-import textwrap
-import time
-
-HOME = os.environ.get('HOME') or '/home/karel'
-BIN_DIR = os.path.join(HOME, '.local', 'bin')
-WM_DIR = os.path.join(HOME, '.local', 'codehs-wm')
-RUNTIME_DIR = os.path.join(HOME, '.local', 'run')
-DESKTOP_ENV_FILE = os.path.join(HOME, '.cod-desktop-env')
-DBUS_BUS_PATH = os.path.join(RUNTIME_DIR, 'bus')
-DBUS_BUS_ADDRESS = 'unix:path=' + DBUS_BUS_PATH
-os.makedirs(BIN_DIR, exist_ok=True)
-os.makedirs(WM_DIR, exist_ok=True)
-os.makedirs(RUNTIME_DIR, exist_ok=True)
-os.chmod(RUNTIME_DIR, 0o700)
-os.environ['PATH'] = BIN_DIR + ':' + os.environ.get('PATH', '')
-os.environ['DISPLAY'] = ':99'
-os.environ['XDG_RUNTIME_DIR'] = RUNTIME_DIR
-os.environ['DBUS_SESSION_BUS_ADDRESS'] = DBUS_BUS_ADDRESS
-os.environ['NO_AT_BRIDGE'] = '1'
-os.environ['GTK_A11Y'] = 'none'
-os.environ['GTK_MODULES'] = ''
-
-GRAPHICS_WIDTH = 1920
-GRAPHICS_HEIGHT = 1080
-
-def say(*parts):
-    print(*parts, flush=True)
-
-def say_block(label, text):
-    if not text:
-        return
-    print(label, flush=True)
-    print(text[:2000].rstrip(), flush=True)
-
-def run(cmd, timeout=60, cwd=None, env=None, quiet=False):
-    if not quiet:
-        say('$', ' '.join(cmd))
-    try:
-        p = subprocess.run(cmd, text=True, capture_output=True, timeout=timeout, cwd=cwd, env=env)
-        if not quiet:
-            say('Command finished with exit code', p.returncode)
-        if not quiet:
-            say_block('Output:', p.stdout)
-            say_block('Errors:', p.stderr)
-        return p.returncode == 0, p.stdout, p.stderr
-    except Exception as exc:
-        if not quiet:
-            say('Command failed:', type(exc).__name__, str(exc))
-        return False, '', str(exc)
-
-def sh_quote(value):
-    return "'" + value.replace("'", "'\"'\"'") + "'"
-
-def write_desktop_env():
-    with open(DESKTOP_ENV_FILE, 'w') as f:
-        for key in ['DISPLAY', 'XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS', 'NO_AT_BRIDGE', 'GTK_A11Y', 'GTK_MODULES']:
-            f.write('export {}={}\n'.format(key, sh_quote(os.environ.get(key, ''))))
-
-def start_session_bus():
-    run(['pkill', '-f', 'dbus-daemon --session --address=' + DBUS_BUS_ADDRESS], timeout=5, quiet=True)
-    try:
-        os.remove(DBUS_BUS_PATH)
-    except FileNotFoundError:
-        pass
-    except Exception as exc:
-        say('Warning: could not remove stale D-Bus socket', type(exc).__name__, str(exc))
-
-    start_background(
-        ['dbus-daemon', '--session', '--address=' + DBUS_BUS_ADDRESS, '--nofork', '--nopidfile'],
-        '/tmp/cod-dbus.log',
-    )
-    deadline = time.time() + 5
-    while time.time() < deadline:
-        if os.path.exists(DBUS_BUS_PATH):
-            say('Session D-Bus is ready:', DBUS_BUS_ADDRESS)
-            return
-        time.sleep(0.1)
-    say('Warning: session D-Bus socket did not appear')
-
-def download(url, path, timeout=120):
-    return run(['curl', '-L', '--fail', '--max-time', str(timeout - 20), '-o', path, url], timeout=timeout)[0]
-
-def extract_jwm():
-    candidate = os.path.join(WM_DIR, 'usr', 'bin', 'jwm')
-    if os.path.exists(candidate):
-        return candidate
-    deb = os.path.join(tempfile.mkdtemp(prefix='cod-jwm-'), 'jwm.deb')
-    urls = [
-        'https://mirrors.kernel.org/ubuntu/pool/universe/j/jwm/jwm_2.4.0-2_amd64.deb',
-        'https://archive.ubuntu.com/ubuntu/pool/universe/j/jwm/jwm_2.4.0-2_amd64.deb',
-    ]
-    for url in urls:
-        if download(url, deb, 90):
-            ok, _out, _err = run(['dpkg-deb', '-x', deb, WM_DIR], timeout=60)
-            if ok and os.path.exists(candidate):
-                os.chmod(candidate, os.stat(candidate).st_mode | 0o111)
-                return candidate
-    return None
-
-def start_background(cmd, log_path, cwd=None):
-    log = open(log_path, 'ab', buffering=0)
-    return subprocess.Popen(
-        cmd,
-        cwd=cwd,
-        stdin=subprocess.DEVNULL,
-        stdout=log,
-        stderr=subprocess.STDOUT,
-        start_new_session=True,
-    )
-
-def wait_for_display(timeout=8):
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        ok, _out, _err = run(['xdpyinfo', '-display', ':99'], timeout=2, quiet=True)
-        if ok:
-            return True
-        time.sleep(0.25)
-    return False
-
-def restart_graphics_stack():
-    say('Restarting graphics stack at', f'{GRAPHICS_WIDTH}x{GRAPHICS_HEIGHT}')
-    for pattern in [
-        'websockify 1337 :5900',
-        'x11vnc .* -display :99',
-        '/usr/bin/Xvfb :99',
-    ]:
-        run(['pkill', '-f', pattern], timeout=5, quiet=True)
-    time.sleep(1)
-    for path in ['/tmp/.X99-lock', '/tmp/.X11-unix/X99']:
-        try:
-            os.remove(path)
-        except FileNotFoundError:
-            pass
-        except Exception as exc:
-            say('Warning: could not remove display lock', path, type(exc).__name__, str(exc))
-
-    start_background(
-        [
-            '/usr/bin/Xvfb',
-            ':99',
-            '-screen',
-            '0',
-            f'{GRAPHICS_WIDTH}x{GRAPHICS_HEIGHT}x16',
-            '-ac',
-            '+extension',
-            'GLX',
-            '+extension',
-            'RANDR',
-        ],
-        '/tmp/cod-xvfb.log',
-    )
-    if not wait_for_display():
-        say('Error: Xvfb display did not become ready')
-        sys.exit(5)
-    run(['xrandr', '-d', ':99', '--current'], timeout=5)
-    start_background(
-        ['x11vnc', '-noxrecord', '-xrandr', '-noncache', '-display', ':99', '-forever', '-rfbport', '5900'],
-        '/tmp/cod-x11vnc.log',
-    )
-    time.sleep(1)
-    start_background(
-        ['/usr/bin/python3.8', '-m', 'websockify', '1337', ':5900'],
-        '/tmp/cod-websockify.log',
-        cwd='/usr/local/websockify',
-    )
-    time.sleep(2)
-    say('Graphics stack is ready at', f'{GRAPHICS_WIDTH}x{GRAPHICS_HEIGHT}')
-
-def write_jwmrc(path):
-    with open(path, 'w') as f:
-        f.write(textwrap.dedent('''\
-            <?xml version="1.0"?>
-            <JWM>
-              <RootMenu onroot="123">
-                <Restart label="Restart JWM"/>
-                <Exit label="Exit JWM" confirm="false"/>
-              </RootMenu>
-              <Group>
-                <Name>Navigator</Name>
-                <Class>firefox</Class>
-                <Class>Firefox</Class>
-                <Option>maximized</Option>
-                <Option>noborder</Option>
-                <Option>notitle</Option>
-              </Group>
-              <Group>
-                <Name>PrismLauncher</Name>
-                <Class>PrismLauncher</Class>
-                <Class>prismlauncher</Class>
-                <Option>maximized</Option>
-              </Group>
-              <Group>
-                <Option>tiled</Option>
-                <Option>aerosnap</Option>
-              </Group>
-              <WindowStyle decorations="motif">
-                <Font>Sans-10</Font>
-                <Width>1</Width>
-                <Height>20</Height>
-                <Corner>0</Corner>
-                <Foreground>#81b69f</Foreground>
-                <Background>#001e14</Background>
-                <Outline>#001e14</Outline>
-                <Active>
-                  <Foreground>#daffec</Foreground>
-                  <Background>#002c1f</Background>
-                  <Outline>#002c1f</Outline>
-                </Active>
-              </WindowStyle>
-              <TitleButtonOrder>tx</TitleButtonOrder>
-              <Tray autohide="true" x="0" y="-1" height="1"></Tray>
-              <FocusModel>click</FocusModel>
-              <MoveMode>opaque</MoveMode>
-              <ResizeMode>opaque</ResizeMode>
-              <DoubleClickSpeed>400</DoubleClickSpeed>
-              <DoubleClickDelta>2</DoubleClickDelta>
-              <Mouse context="title" button="1">move</Mouse>
-              <Mouse context="title" button="11">maximize</Mouse>
-              <Mouse context="close" button="1">close</Mouse>
-              <Key key="A-Tab">nextstacked</Key>
-              <Key key="A-F4">close</Key>
-            </JWM>
-        '''))
-
-def get_window_title(window_id):
-    ok, out, _err = run(['xprop', '-id', window_id, '_NET_WM_NAME', 'WM_NAME'], timeout=2, quiet=True)
-    if not ok:
-        return ''
-    for line in out.splitlines():
-        if ' = ' not in line:
-            continue
-        _key, value = line.split(' = ', 1)
-        if value.startswith('"') and value.endswith('"'):
-            return value[1:-1]
-    return ''
-
-def list_windows():
-    ok, out, _err = run(['xprop', '-root', '_NET_CLIENT_LIST'], timeout=2, quiet=True)
-    if not ok or '#' not in out:
-        return []
-    ids = [part.strip().rstrip(',') for part in out.split('#', 1)[1].split(',')]
-    windows = []
-    for window_id in ids:
-        if not window_id.startswith('0x'):
-            continue
-        title = get_window_title(window_id) or 'Untitled window'
-        windows.append({'id': window_id, 'title': title})
-    return windows
-
-def watch_windows():
-    previous = None
-    while True:
-        windows = list_windows()
-        current = json.dumps(windows, sort_keys=True)
-        if current != previous:
-            say('COD_WINDOWS', current)
-            previous = current
-        time.sleep(1)
-
-say('Starting desktop services')
-write_desktop_env()
-start_session_bus()
-restart_graphics_stack()
-try:
-    subprocess.run(['xsetroot', '-solid', '#00120a'], timeout=5)
-except Exception:
-    pass
-
-jwm = extract_jwm()
-if not jwm:
-    say('Error: could not install the window manager')
-    sys.exit(2)
-say('Window manager is ready:', jwm)
-
-jwmrc = os.path.join(tempfile.mkdtemp(prefix='cod-jwmrc-'), 'jwmrc')
-write_jwmrc(jwmrc)
-env = os.environ.copy()
-env['PATH'] = os.path.dirname(jwm) + ':' + BIN_DIR + ':' + env.get('PATH', '')
-wm = subprocess.Popen([jwm, '-f', jwmrc], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env)
-time.sleep(1)
-if wm.poll() is not None:
-    say('Error: window manager exited during startup with code', wm.returncode)
-    sys.exit(3)
-say('Desktop is ready')
-threading.Thread(target=watch_windows, daemon=True).start()
-
-while True:
-    if wm.poll() is not None:
-        say('Error: window manager stopped with code', wm.returncode)
-        sys.exit(4)
-    time.sleep(5)
-`;
-
-  let { uid, appWindow, session }: Props = $props();
-  let loading = $state(true);
-  let latestDisplaySize: ScreenSize | undefined;
-  let displayResizeTimer = 0;
+  let terminals = $state<TerminalWindowModel[]>([]);
   let terminalOpen = $state(false);
   let activeTerminalTab = $state('tasks');
-  let terminals = $state<TerminalWindowModel[]>([]);
-  let remoteWindows = $state<RemoteWindow[]>([]);
-  let firefoxInstalled = $state(false);
-  let prismInstalled = $state(false);
-  let opencodeInstalled = $state(false);
-  let relativeMouseEnabled = $state(false);
-  let showRelativeMouseHint = $state(false);
-  let relativeMouseHintSeen = $state(false);
-  let vncScreen: HTMLElement | undefined;
-  let relativeMouseReady = false;
-  let relativeMouseDx = 0;
-  let relativeMouseDy = 0;
-  let relativeMouseFlushTimer = 0;
-  let relativeMouseHintTimer = 0;
-  const taskOutputHandlers = new Map<
-    string,
-    NonNullable<TaskTerminalOptions['onOutput']>
-  >();
 
-  const openTerminalApp = (tab = activeTerminalTab) => {
-    activeTerminalTab = tab;
-    terminalOpen = true;
-    appWindow.setTimeout(focusTerminalApp);
-  };
+  // The display window (the guest's /dev/fb0), shown while a program draws.
+  let displayMode = $state<DisplayMode | null>(null);
+  let displayOpen = $state(false);
+  let displayPos = $state({ x: -1, y: -1 });
+  let displayRenderFailed = $state(false);
+  let displayCanvasEl = $state<HTMLCanvasElement | undefined>(undefined);
+  let dragState: { dx: number; dy: number } | undefined;
 
-  const closeTerminalApp = () => {
-    terminalOpen = false;
-  };
+  // Engine state: not UI, no reactivity needed (except the label source).
+  let vm: UnkernelVm | null = null;
+  let sdk: SdkLike | null = null;
+  let distroName = $state<string | null>(null);
+  const ptys = new Map<string, UnkernelPty>();
+  let displayImageData: ImageData | null = null;
+  let bootStarted = false;
 
-  const loadScript = (document: Document, src: string) =>
-    new Promise<void>((resolve, reject) => {
-      const existing = [...document.scripts].find(
-        (script) => script.src === src,
-      );
-      if (existing) {
-        resolve();
-        return;
-      }
+  const messageOf = (error: unknown): string =>
+    error instanceof Error ? error.message : String(error);
 
-      const script = document.createElement('script');
-      script.src = src;
-      script.onload = () => resolve();
-      script.onerror = () => reject(new Error(`failed to load ${src}`));
-      document.head.appendChild(script);
-    });
+  const stepList = $derived(
+    BOOT_STEPS.map((step) => ({ ...step, ...steps[step.id] })),
+  );
 
-  const getWindowDisplaySize = (): ScreenSize => ({
-    width: Math.max(1, Math.round(appWindow.innerWidth)),
-    height: Math.max(1, Math.round(appWindow.innerHeight)),
+  const machineLabel = $derived(
+    phase === 'running'
+      ? consoleTitle(distroName)
+      : phase === 'booting'
+        ? 'Booting…'
+        : phase === 'off'
+          ? 'Powered off'
+          : 'Failed',
+  );
+
+  const netLabel = $derived(() => {
+    if (config.net === false) return 'off (no network device)';
+    if (config.wisp && config.wisp.length === 0)
+      return 'off (no network device)';
+    return config.wisp?.length
+      ? `Wisp: ${config.wisp.map(hostOf).join(', ')}`
+      : 'Wisp: the project defaults';
   });
 
-  const observeDisplaySize = (onResize: (size: ScreenSize) => void) => {
-    let timer = 0;
-    let lastSize: ScreenSize | undefined;
-
-    const emitResize = () => {
-      timer = 0;
-      const size = getWindowDisplaySize();
-      if (lastSize?.width === size.width && lastSize.height === size.height)
-        return;
-      lastSize = size;
-      onResize(size);
-    };
-
-    const scheduleResize = () => {
-      if (timer) appWindow.clearTimeout(timer);
-      timer = appWindow.setTimeout(emitResize);
-    };
-
-    appWindow.addEventListener('resize', scheduleResize);
-    scheduleResize();
-
-    return () => {
-      appWindow.removeEventListener('resize', scheduleResize);
-      if (timer) appWindow.clearTimeout(timer);
-    };
-  };
-
-  const syncCanvasLogicalSize = (screen: HTMLElement) => {
-    const canvas = screen.querySelector('canvas');
-    if (!(canvas instanceof HTMLCanvasElement)) return;
-
-    canvas.style.width = `${canvas.width}px`;
-    canvas.style.height = `${canvas.height}px`;
-    canvas.style.maxWidth = 'none';
-    canvas.style.maxHeight = 'none';
-    canvas.style.objectFit = 'fill';
-  };
-
-  const observeCanvasLogicalSize = (screen: HTMLElement) => {
-    let canvasObserver: MutationObserver | undefined;
-
-    const observeCanvas = () => {
-      const canvas = screen.querySelector('canvas');
-      if (!(canvas instanceof HTMLCanvasElement)) return false;
-
-      canvasObserver?.disconnect();
-      const observer = new MutationObserver(() =>
-        syncCanvasLogicalSize(screen),
-      );
-      canvasObserver = observer;
-      observer.observe(canvas, {
-        attributes: true,
-        attributeFilter: ['width', 'height'],
-      });
-      syncCanvasLogicalSize(screen);
-      return true;
-    };
-
-    const screenObserver = new MutationObserver(() => {
-      if (observeCanvas()) screenObserver.disconnect();
-    });
-
-    if (!observeCanvas()) {
-      screenObserver.observe(screen, { childList: true, subtree: true });
-    }
-  };
-
-  const flushRelativeMouse = () => {
-    relativeMouseFlushTimer = 0;
-    const dx = Math.round(relativeMouseDx);
-    const dy = Math.round(relativeMouseDy);
-    relativeMouseDx = 0;
-    relativeMouseDy = 0;
-    if (!relativeMouseReady) return;
-    if (!dx && !dy) return;
-    session.input(RELATIVE_MOUSE_ID, `m ${dx} ${dy}\n`);
-  };
-
-  const queueRelativeMouse = (dx: number, dy: number) => {
-    relativeMouseDx += dx;
-    relativeMouseDy += dy;
-    if (!relativeMouseFlushTimer) {
-      relativeMouseFlushTimer = appWindow.setTimeout(flushRelativeMouse, 8);
-    }
-  };
-
-  const remoteButtonForMouseEvent = (event: MouseEvent) => {
-    if (event.button === 0) return 1;
-    if (event.button === 1) return 2;
-    if (event.button === 2) return 3;
-    return undefined;
-  };
-
-  const isRelativeMouseCandidateWindow = (window: RemoteWindow) => {
-    const title = window.title.toLowerCase();
-    return title.includes('minecraft');
-  };
-
-  const showRelativeMouseToast = () => {
-    if (relativeMouseHintSeen || relativeMouseEnabled) return;
-    relativeMouseHintSeen = true;
-    showRelativeMouseHint = true;
-    if (relativeMouseHintTimer) appWindow.clearTimeout(relativeMouseHintTimer);
-    relativeMouseHintTimer = appWindow.setTimeout(() => {
-      relativeMouseHintTimer = 0;
-      showRelativeMouseHint = false;
-    }, 6500);
-  };
-
-  const attachRelativeMouse = (screen: HTMLElement) => {
-    const document = appWindow.document;
-
-    const hasPointerLock = () => document.pointerLockElement === screen;
-
-    const updatePointerLockState = () => {
-      if (!hasPointerLock() && relativeMouseFlushTimer) {
-        appWindow.clearTimeout(relativeMouseFlushTimer);
-        flushRelativeMouse();
-      }
-      relativeMouseEnabled = hasPointerLock();
-    };
-
-    const requestPointerLock = (event: MouseEvent) => {
-      if (!event.ctrlKey || event.button !== 0 || hasPointerLock()) return;
-      screen.requestPointerLock();
-      event.preventDefault();
-      event.stopImmediatePropagation();
-    };
-
-    const handleMouseMove = (event: MouseEvent) => {
-      if (!hasPointerLock()) return;
-      queueRelativeMouse(event.movementX, event.movementY);
-      event.preventDefault();
-      event.stopImmediatePropagation();
-    };
-
-    const handleMouseButton = (event: MouseEvent) => {
-      if (!hasPointerLock()) return;
-      const button = remoteButtonForMouseEvent(event);
-      if (button)
-        session.input(
-          RELATIVE_MOUSE_ID,
-          `b ${button} ${event.type === 'mousedown' ? 1 : 0}\n`,
-        );
-      event.preventDefault();
-      event.stopImmediatePropagation();
-    };
-
-    const handleContextMenu = (event: MouseEvent) => {
-      if (!hasPointerLock()) return;
-      event.preventDefault();
-      event.stopImmediatePropagation();
-    };
-
-    screen.addEventListener('mousedown', requestPointerLock, { capture: true });
-    document.addEventListener('mousemove', handleMouseMove, { capture: true });
-    document.addEventListener('pointermove', handleMouseMove, {
-      capture: true,
-    });
-    document.addEventListener('mousedown', handleMouseButton, {
-      capture: true,
-    });
-    document.addEventListener('mouseup', handleMouseButton, { capture: true });
-    document.addEventListener('contextmenu', handleContextMenu, {
-      capture: true,
-    });
-    document.addEventListener('pointerlockchange', updatePointerLockState);
-
-    return () => {
-      screen.removeEventListener('mousedown', requestPointerLock, {
-        capture: true,
-      });
-      document.removeEventListener('mousemove', handleMouseMove, {
-        capture: true,
-      });
-      document.removeEventListener('pointermove', handleMouseMove, {
-        capture: true,
-      });
-      document.removeEventListener('mousedown', handleMouseButton, {
-        capture: true,
-      });
-      document.removeEventListener('mouseup', handleMouseButton, {
-        capture: true,
-      });
-      document.removeEventListener('contextmenu', handleContextMenu, {
-        capture: true,
-      });
-      document.removeEventListener('pointerlockchange', updatePointerLockState);
-      if (relativeMouseFlushTimer)
-        appWindow.clearTimeout(relativeMouseFlushTimer);
-      relativeMouseFlushTimer = 0;
-      relativeMouseEnabled = false;
-    };
-  };
-
-  const connectRfb = (
-    screen: HTMLElement,
-    url: string,
-    onConnect: () => void,
-  ) => {
-    let connected = false;
-    let rfb: RfbClient | undefined;
-    let reconnectTimer = 0;
-
-    const connect = () => {
-      const RFB = appWindow.RFB;
-      if (!RFB) return;
-
-      connected = false;
-      reconnectTimer = 0;
-
-      rfb = new RFB(screen, url, {});
-      rfb.scaleViewport = false;
-      rfb.resizeSession = false;
-      rfb.clipViewport = true;
-      rfb.focusOnClick = true;
-
-      rfb.addEventListener('disconnect', (event) => {
-        if (connected) console.warn('[rfb] disconnected', event);
-        connected = false;
-        if (!reconnectTimer)
-          reconnectTimer = appWindow.setTimeout(connect, 1000);
-      });
-
-      rfb.addEventListener('connect', () => {
-        connected = true;
-        onConnect();
-      });
-    };
-
-    connect();
-
-    return () => {
-      if (reconnectTimer) appWindow.clearTimeout(reconnectTimer);
-      rfb?.disconnect();
-    };
-  };
-
-  const resizeDisplay = (size: ScreenSize) => {
-    const width = Math.min(size.width, REMOTE_DISPLAY_MAX_WIDTH);
-    const height = Math.min(size.height, REMOTE_DISPLAY_MAX_HEIGHT);
-    latestDisplaySize = { width, height };
-
-    if (displayResizeTimer) appWindow.clearTimeout(displayResizeTimer);
-    displayResizeTimer = appWindow.setTimeout(() => {
-      displayResizeTimer = 0;
-      const target = latestDisplaySize;
-      if (!target) return;
-      const command = `set -euo pipefail
-WIDTH=${target.width}
-HEIGHT=${target.height}
-MODE="\${WIDTH}x\${HEIGHT}"
-MODEL="$(gtf "$WIDTH" "$HEIGHT" 60 | sed -n -e 's/^.*"  //p')"
-for _ in $(seq 1 1200); do
-  if xdpyinfo -display :99 >/dev/null 2>&1 && xrandr -d :99 --query >/dev/null 2>&1; then
-    xrandr -d :99 --newmode "$MODE" $MODEL >/dev/null 2>&1 || true
-    xrandr -d :99 --addmode screen "$MODE" >/dev/null 2>&1 || true
-    if xrandr -d :99 --output screen --mode "$MODE" >/dev/null 2>&1; then
-      echo "Display resized to $MODE"
-      exit 0
-    fi
-  fi
-  sleep 0.5
-done
-xdpyinfo -display :99 >/dev/null
-xrandr -d :99 --query >/dev/null
-for _ in $(seq 1 10); do
-  xrandr -d :99 --newmode "$MODE" $MODEL || true
-  xrandr -d :99 --addmode screen "$MODE" || true
-  if xrandr -d :99 --output screen --mode "$MODE"; then
-    echo "Display resized to $MODE"
-    break
-  fi
-  sleep 0.5
-done
-xrandr -d :99 --output screen --mode "$MODE" >/dev/null
-`;
-      startTaskTerminal({
-        id: `task-display-resize-${Date.now()}`,
-        title: `Resize display to ${target.width}x${target.height}`,
-        command,
-      });
-    }, 120);
-  };
-
-  const updateRemoteWindows = (line: string) => {
-    const json = line.slice(REMOTE_WINDOWS.length).trim();
-    try {
-      const windows = (JSON.parse(json) as RemoteWindow[]).filter(
-        (window) =>
-          typeof window.id === 'string' && typeof window.title === 'string',
-      );
-      const windowsById = new Map(windows.map((window) => [window.id, window]));
-      const orderedWindows = remoteWindows
-        .map((window) => windowsById.get(window.id))
-        .filter((window): window is RemoteWindow => !!window);
-
-      for (const window of windows) {
-        if (
-          !orderedWindows.some(
-            (orderedWindow) => orderedWindow.id === window.id,
-          )
-        ) {
-          orderedWindows.push(window);
-        }
-      }
-
-      remoteWindows = orderedWindows;
-      if (orderedWindows.some(isRelativeMouseCandidateWindow))
-        showRelativeMouseToast();
-    } catch (error) {
-      console.warn('[wm] failed to parse windows', error, line);
-    }
-  };
-
-  const transferDesktop = () => {
-    return session.transfer({
-      'main.py': remoteProgram,
-    });
-  };
-
-  const spawnDesktop = (onDesktopWindowsReady: () => void) => {
-    const command =
-      'set -e\nsource "./.pyvenv311/bin/activate"\npython -B "$MAIN_FILE"';
-
-    startTaskTerminal({
-      id: 'task-desktop',
-      title: 'Starting desktop',
-      command,
-      args: ['-i', '-c', command],
-      type: 'echopty',
-      env: {
-        MAIN_FILE: 'main.py',
-        DEBUG_MODE: 0,
-      },
-      track: false,
-      onOutput: (_stream, text) => {
-        for (const line of text.split('\n')) {
-          if (line.startsWith(REMOTE_WINDOWS)) updateRemoteWindows(line);
-          if (line.trim() === 'COD_WINDOWS []') onDesktopWindowsReady();
-        }
-      },
-    });
-  };
-
-  const spawnRelativeMouse = () => {
-    relativeMouseReady = false;
-    startTaskTerminal({
-      id: RELATIVE_MOUSE_ID,
-      title: 'Relative mouse helper',
-      command: relativeMouseCommand,
-      args: ['-lc', relativeMouseCommand],
-      type: 'echopty',
-      track: false,
-      onOutput: (_stream, text) => {
-        if (text.includes('Relative mouse helper ready'))
-          relativeMouseReady = true;
-      },
-    });
-  };
-
-  const startVnc = async (screen: HTMLElement) => {
-    const url = `wss://scalinghub.codehs.com/user/${uid}/graphics`;
-    let resolveDesktopWindowsReady: () => void = () => {};
-    const desktopWindowsReady = new Promise<void>((resolve) => {
-      resolveDesktopWindowsReady = resolve;
-    });
-
-    observeCanvasLogicalSize(screen);
-
-    session.setOutputHandler((stream, data, id) => {
-      const text = String(data ?? '');
-      if (id && terminals.some((terminal) => terminal.id === id)) {
-        appendTerminal(id, stream, text);
-      }
-
-      if (id) taskOutputHandlers.get(id)?.(stream, text);
-      if (stream === 'stderr') console.warn('[spawn]', text);
-    });
-
-    observeDisplaySize(resizeDisplay);
-    await transferDesktop();
-    spawnDesktop(resolveDesktopWindowsReady);
-    startTaskTerminal({
-      id: 'task-firefox-install',
-      title: 'Installing Firefox',
-      command: firefoxInstallCommand,
-      onSuccess: () => {
-        firefoxInstalled = true;
-        launchFirefox();
-      },
-    });
-    startTaskTerminal({
-      id: 'task-prism-install',
-      title: 'Installing Prism Launcher',
-      command: prismInstallCommand,
-      onSuccess: () => {
-        prismInstalled = true;
-      },
-    });
-    startTaskTerminal({
-      id: 'task-opencode-install',
-      title: 'Installing opencode',
-      command: opencodeInstallCommand,
-      onSuccess: () => {
-        opencodeInstalled = true;
-      },
-    });
-    await loadScript(appWindow.document, NOVNC_SCRIPT_URL);
-    if (!appWindow.RFB) throw new Error('noVNC RFB global did not load');
-
-    await desktopWindowsReady;
-    spawnRelativeMouse();
-    connectRfb(screen, url, () => {
-      loading = false;
-      syncCanvasLogicalSize(screen);
-    });
-  };
-
-  const attachVnc: Attachment<HTMLElement> = (screen) => {
-    vncScreen = screen;
-    const detachRelativeMouse = attachRelativeMouse(screen);
-    void startVnc(screen);
-
-    return () => {
-      detachRelativeMouse();
-      if (relativeMouseHintTimer)
-        appWindow.clearTimeout(relativeMouseHintTimer);
-      relativeMouseHintTimer = 0;
-      showRelativeMouseHint = false;
-      vncScreen = undefined;
-    };
-  };
-
-  const focusVncScreen = () => {
-    const canvas = vncScreen?.querySelector('canvas');
-    if (canvas instanceof HTMLCanvasElement)
-      canvas.focus({ preventScroll: true });
-  };
-
-  const focusTerminalApp = () => {
-    const terminal = appWindow.document.querySelector<HTMLElement>(
-      '[data-terminal-app]',
-    );
-    terminal?.focus({ preventScroll: true });
+  const formatMs = (ms?: number): string => {
+    if (ms === undefined) return '';
+    return ms >= 1000 ? `${(ms / 1000).toFixed(2)} s` : `${ms} ms`;
   };
 
   const shellsCount = () =>
-    terminals.filter((terminal) => terminal.kind === 'terminal').length;
+    terminals.filter(
+      (terminal) => terminal.kind === 'terminal' && terminal.id !== CONSOLE_ID,
+    ).length;
 
-  const hasRemoteWindowNamed = (name: string) =>
-    remoteWindows.some((window) => window.title.toLowerCase().includes(name));
+  // ---- boot ----------------------------------------------------------------
 
-  const launchFirefox = () => {
-    if (!firefoxInstalled) return;
-    startTaskTerminal({
-      id: `task-firefox-launch-${Date.now()}`,
-      title: 'Launching Firefox',
-      command: `set -euo pipefail
-BROWSER="$HOME/.local/firefox/firefox"
-for _ in $(seq 1 1200); do
-  if xdpyinfo -display :99 >/dev/null 2>&1 && xprop -root _NET_SUPPORTING_WM_CHECK >/dev/null 2>&1; then
-    break
-  fi
-  sleep 0.5
-done
-[ -x "$BROWSER" ]
-xdpyinfo -display :99 >/dev/null
-xprop -root _NET_SUPPORTING_WM_CHECK >/dev/null
-"$BROWSER" about:blank`,
-    });
-  };
-
-  const launchPrism = () => {
-    if (!prismInstalled) return;
-    startTaskTerminal({
-      id: `task-prism-launch-${Date.now()}`,
-      title: 'Launching Prism Launcher',
-      command: `set -euo pipefail
-PRISM="$HOME/.local/bin/prismlauncher"
-export QT_XCB_GL_INTEGRATION="\${QT_XCB_GL_INTEGRATION:-none}"
-export QT_LOGGING_RULES="\${QT_LOGGING_RULES:-qt.qpa.*=true}"
-export LIBGL_ALWAYS_SOFTWARE="\${LIBGL_ALWAYS_SOFTWARE:-1}"
-export MESA_LOADER_DRIVER_OVERRIDE="\${MESA_LOADER_DRIVER_OVERRIDE:-llvmpipe}"
-for _ in $(seq 1 1200); do
-  if xdpyinfo -display :99 >/dev/null 2>&1 && xprop -root _NET_SUPPORTING_WM_CHECK >/dev/null 2>&1; then
-    break
-  fi
-  sleep 0.5
-done
-[ -x "$PRISM" ]
-xdpyinfo -display :99 >/dev/null
-xprop -root _NET_SUPPORTING_WM_CHECK >/dev/null
-"$PRISM" \${PRISM_ARGS:-}`,
-    });
-  };
-
-  const launchOpencode = () => {
-    if (!opencodeInstalled) return;
-    startTaskTerminal({
-      id: `task-opencode-launch-${Date.now()}`,
-      title: 'Launching opencode',
-      command: `set -euo pipefail
-OPENCODE="$HOME/.local/bin/opencode"
-for _ in $(seq 1 1200); do
-  if xdpyinfo -display :99 >/dev/null 2>&1 && xprop -root _NET_SUPPORTING_WM_CHECK >/dev/null 2>&1; then
-    break
-  fi
-  sleep 0.5
-done
-[ -x "$OPENCODE" ]
-xdpyinfo -display :99 >/dev/null
-xprop -root _NET_SUPPORTING_WM_CHECK >/dev/null
-"$OPENCODE" web`,
-    });
-  };
-
-  const launcherApps = [
-    {
-      id: 'firefox',
-      name: 'Firefox',
-      icon: firefoxIcon,
-      isInstalled: () => firefoxInstalled,
-      isRunning: () => hasRemoteWindowNamed('firefox'),
-      launch: launchFirefox,
-    },
-    {
-      id: 'prism',
-      name: 'Prism Launcher',
-      icon: prismIcon,
-      isInstalled: () => prismInstalled,
-      isRunning: () => hasRemoteWindowNamed('prism'),
-      launch: launchPrism,
-    },
-    {
-      id: 'opencode',
-      name: 'opencode',
-      icon: opencodeIcon,
-      isInstalled: () => opencodeInstalled,
-      isRunning: () => hasRemoteWindowNamed('opencode'),
-      launch: launchOpencode,
-    },
-  ];
-
-  const launchTerminal = () => {
-    const id = `terminal-${Date.now()}`;
+  const startBoot = async () => {
+    phase = 'booting';
+    bootError = null;
+    exitInfo = null;
+    bootInfo = null;
+    bootScreenGone = false;
+    systemOpen = false;
+    steps = makeSteps();
     terminals = [
-      ...terminals,
       {
-        id,
-        title: `Bash ${shellsCount() + 1}`,
+        id: BOOT_TASK_ID,
+        title: 'Booting unkernel',
+        kind: 'task',
+        running: true,
+        started: true,
+        failed: false,
+        collapsed: true,
+        lines: [],
+      },
+      {
+        id: CONSOLE_ID,
+        title: 'unkernel',
         kind: 'terminal',
         running: true,
         started: true,
@@ -1215,98 +162,173 @@ xprop -root _NET_SUPPORTING_WM_CHECK >/dev/null
         lines: [],
       },
     ];
-    activeTerminalTab = id;
-    openTerminalApp(id);
+    activeTerminalTab = CONSOLE_ID;
+    terminalOpen = false;
+    displayOpen = false;
+    displayMode = null;
+    displayRenderFailed = false;
+    displayImageData = null;
+    for (const pty of ptys.values()) {
+      try {
+        pty.kill();
+      } catch {
+        // already gone
+      }
+    }
+    ptys.clear();
+    vm = null;
+    sdk = null;
+    distroName = null;
 
-    const command = withDesktopEnv('exec bash -l');
-    session.spawnCommand(id, command, {
-      type: 'echopty',
-      args: ['-lc', command],
-      untracked: true,
+    try {
+      const result = await bootUnkernel({
+        config,
+        events: {
+          onStep: (update) => {
+            steps = {
+              ...steps,
+              [update.id]: {
+                state: update.state,
+                detail: update.detail,
+                ms: update.ms ?? steps[update.id]?.ms,
+              },
+            };
+          },
+          onLog: (text) =>
+            appendTerminal(
+              BOOT_TASK_ID,
+              'stdout',
+              text.endsWith('\n') ? text : `${text}\n`,
+            ),
+          onConsole: (text) => appendTerminal(CONSOLE_ID, 'stdout', text),
+          onDisplay: (mode) => {
+            displayMode = mode;
+            if (mode) showDisplay();
+            else if (phase === 'running') displayOpen = false;
+          },
+        },
+      });
+      applyBootResult(result);
+    } catch (error) {
+      const isBootError = error instanceof CodBootError;
+      phase = 'error';
+      bootError = {
+        title: isBootError
+          ? 'unkernel did not boot'
+          : 'Something went wrong booting unkernel',
+        message: messageOf(error),
+        problems: isBootError ? error.problems : [],
+        hint: isBootError ? error.hint : undefined,
+      };
+      markTerminalFinished(
+        BOOT_TASK_ID,
+        true,
+        `\nBoot failed: ${messageOf(error)}\n`,
+      );
+      terminals = terminals.map((terminal) =>
+        terminal.id === CONSOLE_ID
+          ? {
+              ...terminal,
+              running: false,
+              lines: [
+                ...terminal.lines,
+                {
+                  stream: 'system' as const,
+                  text: '\nThe machine did not start. Open the Tasks tab for the log, or press Try again.\n',
+                },
+              ].slice(-1200),
+            }
+          : terminal,
+      );
+    }
+  };
+
+  const applyBootResult = (result: BootResult) => {
+    vm = result.vm;
+    sdk = result.sdk;
+    distroName = result.distroName;
+    bootInfo = {
+      ms: result.bootMs,
+      distro: result.distroName,
+      memoryMiB: result.memoryMiB,
+      dataDisk: result.dataDisk,
+    };
+    phase = 'running';
+    terminals = terminals.map((terminal) =>
+      terminal.id === CONSOLE_ID
+        ? { ...terminal, title: consoleTitle(result.distroName) }
+        : terminal,
+    );
+    markTerminalFinished(BOOT_TASK_ID, false, '\nBoot complete.\n');
+    activeTerminalTab = CONSOLE_ID;
+    // The boot screen shows for a moment (the tux and the timings), then
+    // fades as the Terminal window takes the stage.
+    appWindow.setTimeout(() => {
+      bootScreenGone = true;
+      terminalOpen = true;
+      appWindow.setTimeout(syncTerminalSize, 80);
+    }, 1500);
+    appWindow.setTimeout(syncTerminalSize, 300);
+    void result.vm.exited.then((exit) => handleExit(exit));
+    appWindow.setTimeout(() => {
+      const pre = appWindow.document.querySelector<HTMLElement>(
+        `[data-terminal-id="${CONSOLE_ID}"]`,
+      );
+      pre?.focus({ preventScroll: true });
+    }, 1600);
+  };
+
+  const handleExit = (exit: ExitInfo) => {
+    if (phase !== 'running') return;
+    phase = 'off';
+    exitInfo = exit;
+    displayOpen = false;
+    displayMode = null;
+    for (const pty of ptys.values()) {
+      try {
+        pty.kill();
+      } catch {
+        // already gone
+      }
+    }
+    ptys.clear();
+    terminals = terminals.map((terminal) => {
+      if (terminal.id === CONSOLE_ID) {
+        return {
+          ...terminal,
+          running: false,
+          lines: [
+            ...terminal.lines,
+            {
+              stream: 'system' as const,
+              text: `\nMachine powered off (${exit.kind}${exit.code ? `, code ${exit.code}` : ''}${exit.reason ? `: ${exit.reason}` : ''}). Press Power on to boot back into it — your changes are on the data disk.\n`,
+            },
+          ].slice(-1200),
+        };
+      }
+      if (terminal.kind === 'terminal' && terminal.running) {
+        return {
+          ...terminal,
+          running: false,
+          lines: [
+            ...terminal.lines,
+            { stream: 'system' as const, text: '\nThe machine powered off.\n' },
+          ].slice(-1200),
+        };
+      }
+      return terminal;
     });
   };
 
-  const focusRemoteWindow = (window: RemoteWindow) => {
-    if (session) {
-      const windowId = JSON.stringify(window.id);
-      startTaskTerminal({
-        id: `task-focus-${Date.now()}`,
-        title: `Focus ${window.title}`,
-        command: `python -B - <<'PY'
-import ctypes
-import time
-
-window_id = ${windowId}
-if not window_id.startswith('0x'):
-    raise SystemExit(0)
-
-class ClientMessageData(ctypes.Union):
-    _fields_ = [
-        ('b', ctypes.c_char * 20),
-        ('s', ctypes.c_short * 10),
-        ('l', ctypes.c_long * 5),
-    ]
-
-class XClientMessageEvent(ctypes.Structure):
-    _fields_ = [
-        ('type', ctypes.c_int),
-        ('serial', ctypes.c_ulong),
-        ('send_event', ctypes.c_int),
-        ('display', ctypes.c_void_p),
-        ('window', ctypes.c_ulong),
-        ('message_type', ctypes.c_ulong),
-        ('format', ctypes.c_int),
-        ('data', ClientMessageData),
-    ]
-
-class XEvent(ctypes.Union):
-    _fields_ = [
-        ('type', ctypes.c_int),
-        ('xclient', XClientMessageEvent),
-        ('pad', ctypes.c_long * 24),
-    ]
-
-x11 = ctypes.cdll.LoadLibrary('libX11.so.6')
-x11.XOpenDisplay.argtypes = [ctypes.c_char_p]
-x11.XOpenDisplay.restype = ctypes.c_void_p
-x11.XDefaultRootWindow.argtypes = [ctypes.c_void_p]
-x11.XDefaultRootWindow.restype = ctypes.c_ulong
-x11.XInternAtom.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int]
-x11.XInternAtom.restype = ctypes.c_ulong
-x11.XSendEvent.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int, ctypes.c_long, ctypes.POINTER(XEvent)]
-x11.XSendEvent.restype = ctypes.c_int
-x11.XRaiseWindow.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
-x11.XRaiseWindow.restype = ctypes.c_int
-x11.XFlush.argtypes = [ctypes.c_void_p]
-x11.XFlush.restype = ctypes.c_int
-x11.XCloseDisplay.argtypes = [ctypes.c_void_p]
-x11.XCloseDisplay.restype = ctypes.c_int
-
-display = x11.XOpenDisplay(None)
-if not display:
-    raise SystemExit(0)
-try:
-    window = int(window_id, 16)
-    root = x11.XDefaultRootWindow(display)
-    active_window = x11.XInternAtom(display, b'_NET_ACTIVE_WINDOW', False)
-    event = XEvent()
-    event.xclient.type = 33
-    event.xclient.display = display
-    event.xclient.window = window
-    event.xclient.message_type = active_window
-    event.xclient.format = 32
-    event.xclient.data.l[0] = 1
-    event.xclient.data.l[1] = int(time.time())
-    x11.XSendEvent(display, root, False, 0x00100000 | 0x00080000, ctypes.byref(event))
-    x11.XRaiseWindow(display, window)
-    x11.XFlush(display)
-finally:
-    x11.XCloseDisplay(display)
-PY`,
-      });
+  const powerOn = async () => {
+    if (vm) {
+      await shutdown(vm);
+      vm = null;
     }
-    appWindow.setTimeout(focusVncScreen);
+    await startBoot();
   };
+
+  // ---- terminals -----------------------------------------------------------
 
   const appendTerminal = (
     id: string,
@@ -1317,11 +339,7 @@ PY`,
       terminal.id === id
         ? {
             ...terminal,
-            running:
-              stream === 'system' && text.includes('exited')
-                ? false
-                : terminal.running,
-            lines: [...terminal.lines, { stream, text }].slice(-500),
+            lines: [...terminal.lines, { stream, text }].slice(-1200),
           }
         : terminal,
     );
@@ -1338,118 +356,437 @@ PY`,
             lines: [
               ...terminal.lines,
               { stream: 'system' as const, text },
-            ].slice(-500),
-          }
-        : terminal,
-    );
-  };
-
-  const startTaskTerminal = ({
-    id,
-    title,
-    command,
-    args,
-    env,
-    type,
-    track = true,
-    onOutput,
-    onSuccess,
-    onFailure,
-  }: TaskTerminalOptions) => {
-    if (terminals.some((terminal) => terminal.id === id)) {
-      throw new Error(`cannot start ${id}: terminal already exists`);
-    }
-    const marker = `COD_TASK_EXIT ${id} `;
-    const commandWithDesktopEnv = withDesktopEnv(command);
-    const wrappedCommand = `set +e\n(\n${commandWithDesktopEnv}\n)\ncode=$?\necho "${marker}$code"\nexit 0`;
-    const spawnCommand = track ? wrappedCommand : commandWithDesktopEnv;
-    const spawnArgs = args
-      ? args.map((arg) => (arg === command ? commandWithDesktopEnv : arg))
-      : ['-lc', spawnCommand];
-
-    terminals = [
-      ...terminals,
-      {
-        id,
-        title,
-        kind: 'task',
-        running: true,
-        started: true,
-        failed: false,
-        collapsed: true,
-        lines: [],
-      },
-    ];
-    if (onOutput) taskOutputHandlers.set(id, onOutput);
-
-    let result: Promise<void> | undefined;
-    try {
-      result = session.spawnCommand(id, spawnCommand, {
-        type: type ?? 'echopty',
-        args: spawnArgs,
-        env,
-        untracked: !track,
-        resolveOnOutput: (text) => text.includes(`${marker}0`),
-        rejectOnOutput: (text) => {
-          const match = text.match(new RegExp(`${marker}(\\d+)`));
-          if (!match || match[1] === '0') return undefined;
-          return new Error(`${title} exited with code ${match[1]}`);
-        },
-      });
-    } catch (error) {
-      taskOutputHandlers.delete(id);
-      const spawnError =
-        error instanceof Error ? error : new Error(String(error));
-      markTerminalFinished(
-        id,
-        true,
-        `\nTask failed to start: ${spawnError.message}\n`,
-      );
-      onFailure?.(spawnError);
-      return;
-    }
-
-    result
-      ?.then(() => {
-        taskOutputHandlers.delete(id);
-        markTerminalFinished(id, false, '\nTask completed successfully.\n');
-        onSuccess?.();
-      })
-      .catch((error: Error) => {
-        taskOutputHandlers.delete(id);
-        markTerminalFinished(id, true, `\nTask failed: ${error.message}\n`);
-        onFailure?.(error);
-      });
-  };
-
-  const selectTerminalTab = (id: string) => {
-    activeTerminalTab = id;
-    openTerminalApp(id);
-  };
-
-  const toggleTask = (id: string) => {
-    terminals = terminals.map((terminal) =>
-      terminal.id === id
-        ? {
-            ...terminal,
-            collapsed: !terminal.collapsed,
+            ].slice(-1200),
           }
         : terminal,
     );
   };
 
   const sendTerminalInput = (id: string, input: string) => {
-    session?.input(id, input);
+    if (id === CONSOLE_ID) {
+      vm?.write(input);
+      return;
+    }
+    const pty = ptys.get(id);
+    if (pty)
+      pty
+        .write(input)
+        .catch((error: unknown) =>
+          appendTerminal(id, 'stderr', messageOf(error)),
+        );
+  };
+
+  const launchShell = async () => {
+    if (!vm || phase !== 'running' || shellsCount() >= MAX_SHELLS) return;
+    const id = `shell-${Date.now()}`;
+    const number = shellsCount() + 1;
+    terminals = [
+      ...terminals,
+      {
+        id,
+        title: `Shell ${number}`,
+        kind: 'terminal',
+        running: true,
+        started: true,
+        failed: false,
+        collapsed: false,
+        lines: [],
+      },
+    ];
+    activeTerminalTab = id;
+    terminalOpen = true;
+    try {
+      const pty = await vm.spawn();
+      ptys.set(id, pty);
+      void pumpPty(id, pty);
+      appWindow.setTimeout(syncTerminalSize, 50);
+    } catch (error) {
+      markTerminalFinished(
+        id,
+        true,
+        `\nCould not start the shell: ${messageOf(error)}\n`,
+      );
+    }
+  };
+
+  const pumpPty = async (id: string, pty: UnkernelPty) => {
+    const decoder = new TextDecoder();
+    try {
+      const reader = pty.output.getReader();
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value && value.length) {
+          const text = decoder.decode(value, { stream: true });
+          if (text) appendTerminal(id, 'stdout', text);
+        }
+      }
+      const tail = decoder.decode();
+      if (tail) appendTerminal(id, 'stdout', tail);
+    } catch (error) {
+      appendTerminal(id, 'stderr', `\n${messageOf(error)}\n`);
+    }
+    let note = '\nShell exited.\n';
+    let failed = false;
+    try {
+      await pty.ended;
+    } catch (error) {
+      note = `\nShell failed: ${messageOf(error)}\n`;
+      failed = true;
+    }
+    ptys.delete(id);
+    terminals = terminals.map((terminal) =>
+      terminal.id === id
+        ? {
+            ...terminal,
+            running: false,
+            failed,
+            lines: [
+              ...terminal.lines,
+              { stream: 'system' as const, text: note },
+            ].slice(-1200),
+          }
+        : terminal,
+    );
+  };
+
+  const closeTab = (id: string) => {
+    if (id === CONSOLE_ID) return;
+    const pty = ptys.get(id);
+    ptys.delete(id);
+    if (pty) {
+      try {
+        pty.kill();
+      } catch {
+        // already gone
+      }
+    }
+    terminals = terminals.filter((terminal) => terminal.id !== id);
+    if (activeTerminalTab === id) activeTerminalTab = CONSOLE_ID;
+  };
+
+  const selectTerminalTab = (id: string) => {
+    activeTerminalTab = id;
+    terminalOpen = true;
+    appWindow.setTimeout(syncTerminalSize, 60);
+  };
+
+  const toggleTask = (id: string) => {
+    terminals = terminals.map((terminal) =>
+      terminal.id === id
+        ? { ...terminal, collapsed: !terminal.collapsed }
+        : terminal,
+    );
+  };
+
+  /** Tell the guest the terminal's size so it wraps and SIGWINCHes right. */
+  const syncTerminalSize = () => {
+    const doc = appWindow.document;
+    const pre = doc.querySelector<HTMLElement>(
+      `[data-terminal-id="${activeTerminalTab}"]`,
+    );
+    let cols = 132;
+    let rows = 34;
+    if (pre && pre.clientWidth > 0 && pre.clientHeight > 0) {
+      const style = appWindow.getComputedStyle(pre);
+      const fontSize = parseFloat(style.fontSize) || 14;
+      const charWidth = fontSize * 0.6;
+      const lineHeight = parseFloat(style.lineHeight) || fontSize * 1.3;
+      cols = Math.max(
+        20,
+        Math.min(400, Math.floor((pre.clientWidth - 24) / charWidth)),
+      );
+      rows = Math.max(
+        5,
+        Math.min(200, Math.floor((pre.clientHeight - 16) / lineHeight)),
+      );
+    }
+    if (activeTerminalTab === CONSOLE_ID) vm?.resize(cols, rows);
+    else ptys.get(activeTerminalTab)?.resize(cols, rows);
+  };
+
+  $effect(() => {
+    const onResize = () => {
+      if (terminalOpen) syncTerminalSize();
+    };
+    appWindow.addEventListener('resize', onResize);
+    return () => appWindow.removeEventListener('resize', onResize);
+  });
+
+  // Flush the guest's disks when the tab goes away, so nothing is lost.
+  $effect(() => {
+    const onHide = () => {
+      void vm?.sync({ timeout: 3000 }).catch(() => {});
+    };
+    appWindow.addEventListener('pagehide', onHide);
+    return () => appWindow.removeEventListener('pagehide', onHide);
+  });
+
+  $effect(() => {
+    if (bootStarted) return;
+    bootStarted = true;
+    void startBoot();
+  });
+
+  // ---- display window (/dev/fb0) -------------------------------------------
+
+  const showDisplay = () => {
+    if (displayPos.x < 0) {
+      displayPos = {
+        x: Math.max(16, appWindow.innerWidth - 560),
+        y: 24,
+      };
+    }
+    systemOpen = false;
+    displayOpen = true;
+  };
+
+  const toggleDisplay = () => {
+    if (displayOpen) displayOpen = false;
+    else showDisplay();
+  };
+
+  const startDrag = (event: PointerEvent) => {
+    if ((event.target as HTMLElement).closest('button')) return;
+    dragState = {
+      dx: event.clientX - displayPos.x,
+      dy: event.clientY - displayPos.y,
+    };
+    (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
+  };
+
+  const moveDrag = (event: PointerEvent) => {
+    if (!dragState) return;
+    displayPos = {
+      x: Math.min(
+        Math.max(0, event.clientX - dragState.dx),
+        Math.max(0, appWindow.innerWidth - 120),
+      ),
+      y: Math.min(
+        Math.max(0, event.clientY - dragState.dy),
+        Math.max(0, appWindow.innerHeight - 60),
+      ),
+    };
+  };
+
+  const endDrag = (event: PointerEvent) => {
+    if (!dragState) return;
+    dragState = undefined;
+    const el = event.currentTarget as HTMLElement;
+    if (el.hasPointerCapture?.(event.pointerId))
+      el.releasePointerCapture(event.pointerId);
+  };
+
+  const linuxButtonFor = (button: number): number => {
+    const mapped = sdk?.domButtonToLinux?.(button);
+    if (mapped !== undefined) return mapped;
+    const left = sdk?.BTN_LEFT ?? 0x110;
+    const middle = sdk?.BTN_MIDDLE ?? 0x112;
+    const right = sdk?.BTN_RIGHT ?? 0x111;
+    if (button === 0) return left;
+    if (button === 1) return middle;
+    if (button === 2) return right;
+    return button === 3 ? 0x113 : 0x114; // side, extra
+  };
+
+  const displayKey = (event: KeyboardEvent) => {
+    const ev = vm?.evdev;
+    if (!ev || !displayMode) return;
+    const code = sdk?.DOM_CODE_TO_LINUX?.[event.code];
+    if (code === undefined) return;
+    const down = event.type === 'keydown';
+    if (ev.key(code, down)) event.preventDefault();
+  };
+
+  const displayPointerMove = (event: PointerEvent) => {
+    const ev = vm?.evdev;
+    if (!ev?.mouseOpen || !displayMode) return;
+    const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    const x = ((event.clientX - rect.left) / rect.width) * displayMode.width;
+    const y = ((event.clientY - rect.top) / rect.height) * displayMode.height;
+    ev.moveTo(Math.round(x), Math.round(y));
+  };
+
+  const displayButtonDown = (event: PointerEvent) => {
+    const ev = vm?.evdev;
+    if (!ev || !displayMode) return;
+    (event.currentTarget as HTMLElement).focus({ preventScroll: true });
+    if (ev.button(linuxButtonFor(event.button), true)) event.preventDefault();
+  };
+
+  const displayButtonUp = (event: PointerEvent) => {
+    const ev = vm?.evdev;
+    if (!ev?.mouseOpen || !displayMode) return;
+    ev.button(linuxButtonFor(event.button), false);
+  };
+
+  const displayWheel = (event: WheelEvent) => {
+    const ev = vm?.evdev;
+    if (!ev?.mouseOpen || !displayMode) return;
+    if (ev.wheel(event.deltaY < 0 ? 1 : -1)) event.preventDefault();
+  };
+
+  const displayLeave = () => {
+    vm?.evdev?.releaseAll();
+  };
+
+  // Draw frames while the window is open (the guest may draw at any rate).
+  $effect(() => {
+    if (!displayOpen || phase !== 'running') return;
+    let stopped = false;
+    let raf = 0;
+    const loop = () => {
+      if (stopped) return;
+      drawFrame();
+      raf = appWindow.requestAnimationFrame(loop);
+    };
+    raf = appWindow.requestAnimationFrame(loop);
+    return () => {
+      stopped = true;
+      appWindow.cancelAnimationFrame(raf);
+    };
+  });
+
+  const drawFrame = () => {
+    const canvas = displayCanvasEl;
+    if (!canvas || !vm || displayRenderFailed) return;
+    const frame = vm.frame();
+    if (!frame) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    if (
+      canvas.width !== frame.width ||
+      canvas.height !== frame.height ||
+      !displayImageData ||
+      displayImageData.width !== frame.width ||
+      displayImageData.height !== frame.height
+    ) {
+      canvas.width = frame.width;
+      canvas.height = frame.height;
+      const ImageDataCtor = (
+        appWindow as typeof appWindow & {
+          ImageData: typeof ImageData;
+        }
+      ).ImageData;
+      displayImageData = new ImageDataCtor(frame.width, frame.height);
+    }
+    const image = displayImageData;
+    if (!image) return;
+    try {
+      image.data.set(frame.data);
+      ctx.putImageData(image, 0, 0);
+    } catch (error) {
+      displayRenderFailed = true;
+      appendTerminal(
+        CONSOLE_ID,
+        'system',
+        `\nDisplay: could not draw the framebuffer (${messageOf(error)}).\n`,
+      );
+    }
   };
 </script>
 
-<div class="screen" {@attach attachVnc}></div>
+<!-- The machine's backdrop. -->
+<div class="backdrop" aria-hidden="true">
+  <div class="backdrop-glow"></div>
+</div>
 
-{#if showRelativeMouseHint || relativeMouseEnabled}
-  <div class:active={relativeMouseEnabled} class="mouse-lock-hint">
-    {relativeMouseEnabled
-      ? 'Relative mouse active. Press Esc to release.'
-      : 'Game detected. Ctrl+click the desktop for relative mouse.'}
+<!-- Boot: unkernel.dev's checklist, then the tux. Fades once the machine is up. -->
+<div class:gone={bootScreenGone || phase === 'off' || phase === 'error'} class="boot-screen">
+  {#if phase === 'booting' || (phase === 'running' && !bootScreenGone)}
+    <div class="boot-checklist">
+      <div class="boot-title">unkernel</div>
+      <div class="boot-subtitle">Linux on WebAssembly · booting in this tab</div>
+      <ol class="boot-steps">
+        {#each stepList as step (step.id)}
+          <li class="boot-step" data-state={step.state}>
+            <span class="step-glyph" aria-hidden="true">
+              {#if step.state === 'pending'}
+                [&nbsp;&nbsp;]
+              {:else if step.state === 'active'}
+                <img src={cod} alt="" class="step-spinner" />
+              {:else if step.state === 'ok'}
+                [&nbsp;OK&nbsp;]
+              {:else if step.state === 'warn'}
+                [warn]
+              {:else}
+                [FAIL]
+              {/if}
+            </span>
+            <span class="step-label">{step.label}</span>
+            {#if step.detail}
+              <span class="step-detail">{step.detail}</span>
+            {/if}
+            {#if step.ms !== undefined && step.state !== 'pending' && step.state !== 'active'}
+              <span class="step-ms">{formatMs(step.ms)}</span>
+            {/if}
+          </li>
+        {/each}
+      </ol>
+      {#if phase === 'running' && bootInfo}
+        <div class="booted">
+          <pre class="tux" aria-hidden="true">{` ▀▄▀▀
+▄▀▀▀▀▀▄
+█▀▀██▀▀█
+▀▀▀▀▀▀▀▀`}</pre>
+          <div class="booted-text">
+            <div class="booted-line">Booted in {(bootInfo.ms / 1000).toFixed(2)} s</div>
+            <div class="booted-sub">
+              {consoleTitle(bootInfo.distro)} · {bootInfo.memoryMiB} MiB ·
+              {bootInfo.dataDisk ? 'disk saved' : 'no data disk'}
+            </div>
+            <div class="booted-sub">The Terminal window is open — type away</div>
+          </div>
+        </div>
+      {/if}
+    </div>
+  {/if}
+</div>
+
+<!-- The machine is off: a card over the (still) terminal. -->
+{#if phase === 'off'}
+  <div class="overlay">
+    <div class="boot-card">
+      <h1>Machine powered off</h1>
+      {#if exitInfo}
+        <p class="error-message">
+          {exitInfo.kind === 'halt'
+            ? 'The guest shut down cleanly.'
+            : `The kernel ended (${exitInfo.kind}${exitInfo.code ? `, code ${exitInfo.code}` : ''})${exitInfo.reason ? `: ${exitInfo.reason}` : ''}.`}
+        </p>
+      {/if}
+      <p class="error-hint">
+        Your changes are on the data disk, saved in this browser. Power on to
+        boot back into them.
+      </p>
+      <button class="m3-layer" type="button" onclick={() => void powerOn()}>
+        Power on
+      </button>
+    </div>
+  </div>
+{/if}
+
+<!-- The machine failed to boot: why, and a way to try again. -->
+{#if phase === 'error' && bootError}
+  <div class="overlay">
+    <div class="boot-card error-card">
+      <h1>{bootError.title}</h1>
+      <p class="error-message">{bootError.message}</p>
+      {#if bootError.problems.length}
+        <ul class="error-problems">
+          {#each bootError.problems as problem}
+            <li>{problem}</li>
+          {/each}
+        </ul>
+      {/if}
+      {#if bootError.hint}
+        <p class="error-hint">{bootError.hint}</p>
+      {/if}
+      <button class="m3-layer" type="button" onclick={() => void startBoot()}>
+        Try again
+      </button>
+    </div>
   </div>
 {/if}
 
@@ -1457,109 +794,525 @@ PY`,
   {terminals}
   open={terminalOpen}
   activeTab={activeTerminalTab}
-  onClose={closeTerminalApp}
+  onClose={() => {
+    terminalOpen = false;
+  }}
   onSelectTab={selectTerminalTab}
   onToggleTask={toggleTask}
-  onNewTerminal={launchTerminal}
+  onNewTerminal={() => void launchShell()}
+  onTabClose={closeTab}
   onInput={sendTerminalInput}
 />
 
-<div class:force-expand={loading} class="bar-anchor">
-  <nav class="bar" aria-label="Open windows">
-    {#each remoteWindows as window (window.id)}
+<!-- The guest's /dev/fb0, while a program has it open. -->
+{#if displayOpen}
+  <div class="display-win" style:left={displayPos.x}px style:top={displayPos.y}px>
+    <div
+      aria-label="Display window title bar — drag to move"
+      class="display-header"
+      role="toolbar"
+      tabindex="-1"
+      onpointerdown={startDrag}
+      onpointermove={moveDrag}
+      onpointerup={endDrag}
+      onpointercancel={endDrag}
+    >
+      <span>
+        Display{displayMode ? ` · ${displayMode.width}×${displayMode.height}` : ' · idle'}
+      </span>
       <button
-        class="app-entry alive m3-layer"
+        aria-label="Hide the display window"
+        class="display-close m3-layer"
         type="button"
-        title={window.title}
-        onclick={() => focusRemoteWindow(window)}
+        onclick={() => {
+          displayOpen = false;
+        }}
       >
-        <span>{window.title}</span>
+        ×
       </button>
-    {/each}
+    </div>
+    <div class="display-body">
+      <canvas
+        aria-label="The guest's framebuffer"
+        bind:this={displayCanvasEl}
+        onkeydown={displayKey}
+        onkeyup={displayKey}
+        onpointermove={displayPointerMove}
+        onpointerdown={displayButtonDown}
+        onpointerup={displayButtonUp}
+        onwheel={displayWheel}
+        onpointerleave={displayLeave}
+        tabindex="0"
+      ></canvas>
+      {#if !displayMode}
+        <div class="display-idle">
+          No program has the display open.
+          <br />
+          Try <code>glimmer</code>, or any program that draws to
+          <code>/dev/fb0</code>.
+        </div>
+      {/if}
+    </div>
+  </div>
+{/if}
+
+<!-- A little system card over the dock. -->
+{#if systemOpen}
+  <div class="system-card">
+    <h2>System</h2>
+    <dl>
+      <dt>Machine</dt>
+      <dd>
+        {consoleTitle(distroName)}
+        {#if distroName}
+          (Alpine Linux 3.24, aarch64)
+        {:else}
+          (the kernel's base shell, busybox)
+        {/if}
+      </dd>
+      <dt>Kernel</dt>
+      <dd>unkernel {UNKERNEL_VERSION} · wasm with JSPI</dd>
+      <dt>Memory</dt>
+      <dd>{bootInfo?.memoryMiB ?? '?'} MiB</dd>
+      <dt>Root</dt>
+      <dd>
+        read-only image + overlay{bootInfo?.dataDisk
+          ? '; changes on /data, saved in this browser'
+          : '; no data disk: changes are temporary'}
+      </dd>
+      <dt>Network</dt>
+      <dd>{netLabel()}</dd>
+      <dt>Devices</dt>
+      <dd>/dev/fb0 1024×768 · evdev keyboard and mouse · ALSA and /dev/dsp · vsock</dd>
+      <dt>Booted in</dt>
+      <dd>{bootInfo ? `${(bootInfo.ms / 1000).toFixed(2)} s` : '—'}</dd>
+    </dl>
+    <p class="system-credits">
+      The machine is
+      <a href="https://github.com/pithings/unkernel" target="_blank" rel="noreferrer">unkernel</a>,
+      a real Linux kernel compiled to WebAssembly. Cod boots it in this tab from
+      npm CDNs — no server, nothing installed.
+    </p>
+  </div>
+{/if}
+
+<div class:force-expand={phase === 'booting'} class="bar-anchor">
+  <nav class="bar" aria-label="Open windows">
     <button
       class="app-entry m3-layer"
       class:alive={terminalOpen || terminals.length > 0}
       type="button"
-      title="Terminal"
-      onclick={() => openTerminalApp()}
+      title="Terminal — the machine's console and shells"
+      onclick={() => {
+        terminalOpen = !terminalOpen;
+        if (terminalOpen) appWindow.setTimeout(syncTerminalSize, 60);
+      }}
     >
       <span>Terminal</span>
     </button>
-    {#each launcherApps as app (app.id)}
-      {#if app.isInstalled() && !app.isRunning()}
-        <button
-          class="app-entry launcher m3-layer"
-          type="button"
-          title={`Launch ${app.name}`}
-          aria-label={`Launch ${app.name}`}
-          onclick={app.launch}
-        >
-          {@html app.icon}
-          <span>{app.name}</span>
-        </button>
-      {/if}
-    {/each}
+    <button
+      class="app-entry m3-layer"
+      class:alive={displayMode !== null}
+      type="button"
+      title="Display — the guest's /dev/fb0"
+      onclick={toggleDisplay}
+    >
+      <span>Display</span>
+    </button>
+    <button
+      class="app-entry m3-layer"
+      class:alive={phase === 'running'}
+      type="button"
+      title="System info"
+      aria-expanded={systemOpen}
+      onclick={() => {
+        systemOpen = !systemOpen;
+        if (systemOpen) displayOpen = false;
+      }}
+    >
+      <span>{machineLabel}</span>
+    </button>
+    {#if phase === 'off' || phase === 'error'}
+      <button
+        class="app-entry m3-layer"
+        type="button"
+        title={phase === 'off' ? 'Boot the machine again' : 'Try booting again'}
+        onclick={() => void (phase === 'off' ? powerOn() : startBoot())}
+      >
+        <span>Power on</span>
+      </button>
+    {/if}
   </nav>
 </div>
 
-<div class:hidden={!loading} class="loader">
-  <img src={cod} alt="Loading Cod" />
-</div>
-
 <style>
-  .screen {
-    position: absolute;
-    z-index: 10;
+  .backdrop {
+    position: fixed;
+    z-index: 0;
     inset: 0;
-    overflow: visible;
-
-    :global(canvas) {
-      max-width: none;
-      max-height: none;
-      object-fit: none;
-    }
+    overflow: hidden;
+    background:
+      radial-gradient(
+        120% 90% at 50% 110%,
+        color-mix(in srgb, var(--m3c-primary) 18%, transparent),
+        transparent 60%
+      ),
+      var(--m3c-surface-container-lowest);
+    pointer-events: none;
   }
 
-  .mouse-lock-hint {
-    position: fixed;
-    z-index: 120;
-    top: 0.75rem;
+  .backdrop-glow {
+    position: absolute;
+    top: -30vh;
     left: 50%;
-    max-width: calc(100vw - 1.5rem);
-    border-radius: 999px;
-    padding: 0.45rem 0.75rem;
-    background: color-mix(
-      in srgb,
-      var(--m3c-surface-container-highest) 88%,
+    width: 90vmax;
+    height: 90vmax;
+    translate: -50% 0;
+    border-radius: 50%;
+    background: radial-gradient(
+      closest-side,
+      color-mix(in srgb, var(--m3c-primary) 10%, transparent),
       transparent
     );
-    color: var(--m3c-on-surface);
-    font-size: 0.8125rem;
-    font-weight: 650;
-    opacity: 0.9;
-    pointer-events: none;
-    translate: -50% 0;
-    animation: mouse-lock-hint-in 180ms ease-out;
-    box-shadow: 0 0.375rem 1.5rem rgb(0 0 0 / 0.18);
+  }
 
-    &.active {
-      background: var(--m3c-primary-container);
-      color: var(--m3c-on-primary-container);
-      opacity: 1;
+  /* ---- boot screen ---- */
+
+  .boot-screen {
+    position: fixed;
+    z-index: 70;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    background: var(--m3c-surface-container-lowest);
+    transition:
+      opacity 500ms,
+      visibility 500ms;
+
+    &.gone {
+      visibility: hidden;
+      opacity: 0;
+      pointer-events: none;
     }
   }
 
-  @keyframes mouse-lock-hint-in {
+  .boot-checklist {
+    width: min(46rem, calc(100vw - 2rem));
+    max-height: calc(100dvh - 4rem);
+    overflow-y: auto;
+    padding: 1.5rem;
+    font-family: var(--cod-font);
+  }
+
+  .boot-title {
+    color: var(--m3c-primary);
+    font-size: 2rem;
+    font-weight: 800;
+    letter-spacing: -0.02em;
+  }
+
+  .boot-subtitle {
+    margin-bottom: 1.25rem;
+    color: var(--m3c-on-surface-variant);
+    font-size: 0.8125rem;
+  }
+
+  .boot-steps {
+    display: grid;
+    gap: 0.3rem;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    font-size: 0.8125rem;
+  }
+
+  .boot-step {
+    display: flex;
+    align-items: baseline;
+    gap: 0.6ch;
+    color: var(--m3c-on-surface-variant);
+
+    .step-glyph {
+      flex: 0 0 auto;
+      min-width: 7ch;
+      color: var(--m3c-outline);
+      white-space: pre;
+    }
+
+    .step-label {
+      color: var(--m3c-on-surface);
+    }
+
+    .step-detail {
+      overflow: hidden;
+      color: var(--m3c-on-surface-variant);
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .step-ms {
+      margin-left: auto;
+      padding-left: 1ch;
+      color: var(--m3c-outline);
+      white-space: nowrap;
+    }
+
+    .step-spinner {
+      width: 4.5ch;
+      height: 1.4ch;
+      object-fit: cover;
+      object-position: left center;
+      vertical-align: baseline;
+    }
+
+    &[data-state='ok'] .step-glyph {
+      color: var(--m3c-primary);
+    }
+
+    &[data-state='warn'] .step-glyph {
+      color: #b26a00;
+    }
+
+    &[data-state='fail'] .step-glyph {
+      color: #ba1a1a;
+    }
+
+    &[data-state='active'] .step-label {
+      font-weight: 700;
+    }
+  }
+
+  .booted {
+    display: flex;
+    align-items: center;
+    gap: 1.25rem;
+    margin-top: 1.5rem;
+    animation: booted-in 400ms ease-out;
+  }
+
+  .tux {
+    margin: 0;
+    color: var(--m3c-primary);
+    font-size: 0.8125rem;
+    line-height: 1.15;
+  }
+
+  .booted-line {
+    font-size: 1.25rem;
+    font-weight: 800;
+  }
+
+  .booted-sub {
+    color: var(--m3c-on-surface-variant);
+    font-size: 0.8125rem;
+  }
+
+  @keyframes booted-in {
     from {
       opacity: 0;
-      transform: translateY(-0.35rem);
-    }
-
-    to {
-      opacity: 0.9;
-      transform: translateY(0);
+      transform: translateY(0.5rem);
     }
   }
+
+  /* ---- off and error cards ---- */
+
+  .overlay {
+    position: fixed;
+    z-index: 75;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    background: rgb(0 0 0 / 35%);
+  }
+
+  .boot-card {
+    display: grid;
+    gap: 0.75rem;
+    width: min(34rem, calc(100vw - 2rem));
+    padding: 1.75rem;
+    border-radius: 1.5rem;
+    background: var(--m3c-surface-container-low);
+    color: var(--m3c-on-surface);
+    box-shadow: 0 1rem 3rem rgb(0 0 0 / 35%);
+
+    h1 {
+      margin: 0;
+      font-size: 1.375rem;
+    }
+
+    button {
+      justify-self: start;
+      margin-top: 0.5rem;
+      border: 0;
+      border-radius: 999px;
+      padding: 0.625rem 1.5rem;
+      background: var(--m3c-primary-container);
+      color: var(--m3c-on-primary-container);
+      font-weight: 750;
+      cursor: pointer;
+    }
+  }
+
+  .error-message {
+    margin: 0;
+    font-family: var(--cod-font);
+    font-size: 0.8125rem;
+    overflow-wrap: anywhere;
+  }
+
+  .error-problems {
+    margin: 0;
+    padding-inline-start: 1.25rem;
+    color: var(--m3c-on-surface-variant);
+    font-size: 0.8125rem;
+  }
+
+  .error-hint {
+    margin: 0;
+    color: var(--m3c-on-surface-variant);
+    font-size: 0.8125rem;
+  }
+
+  /* ---- display window ---- */
+
+  .display-win {
+    position: fixed;
+    z-index: 90;
+    display: grid;
+    grid-template-rows: auto 1fr;
+    width: min(34rem, calc(100vw - 1rem));
+    overflow: hidden;
+    border-radius: 1rem;
+    background: var(--m3c-surface-container-lowest);
+    box-shadow:
+      0 0.5rem 2rem rgb(0 0 0 / 30%),
+      0 0 0 1px color-mix(in srgb, var(--m3c-outline) 40%, transparent);
+  }
+
+  .display-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    padding: 0.375rem 0.5rem 0.375rem 0.875rem;
+    background: var(--m3c-surface-container-low);
+    color: var(--m3c-on-surface-variant);
+    font-size: 0.8125rem;
+    font-weight: 650;
+    cursor: grab;
+    touch-action: none;
+    user-select: none;
+
+    span {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+  }
+
+  .display-close {
+    flex: 0 0 auto;
+    width: 1.75rem;
+    height: 1.75rem;
+    border: 0;
+    border-radius: 0.5rem;
+    background: transparent;
+    color: inherit;
+    font-size: 1rem;
+    line-height: 1;
+    cursor: pointer;
+  }
+
+  .display-body {
+    position: relative;
+    display: grid;
+    place-items: center;
+    min-height: 12rem;
+    background: #000;
+
+    canvas {
+      display: block;
+      width: 100%;
+      height: auto;
+      image-rendering: pixelated;
+      outline: none;
+
+      &:focus-visible {
+        outline: 2px solid var(--m3c-primary);
+        outline-offset: -2px;
+      }
+    }
+  }
+
+  .display-idle {
+    position: absolute;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    padding: 1rem;
+    background: var(--m3c-surface-container-low);
+    color: var(--m3c-on-surface-variant);
+    font-size: 0.8125rem;
+    text-align: center;
+
+    code {
+      font-family: var(--cod-font);
+      color: var(--m3c-on-surface);
+    }
+  }
+
+  /* ---- system card ---- */
+
+  .system-card {
+    position: fixed;
+    z-index: 95;
+    bottom: 3rem;
+    left: 50%;
+    width: min(30rem, calc(100vw - 1rem));
+    max-height: min(70dvh, 34rem);
+    overflow-y: auto;
+    translate: -50% 0;
+    padding: 1rem 1.25rem;
+    border-radius: 1rem;
+    background: var(--m3c-surface-container-low);
+    color: var(--m3c-on-surface);
+    box-shadow: 0 1rem 3rem rgb(0 0 0 / 35%);
+    font-size: 0.8125rem;
+
+    h2 {
+      margin: 0 0 0.5rem;
+      font-size: 1rem;
+    }
+
+    dl {
+      display: grid;
+      grid-template-columns: auto 1fr;
+      gap: 0.25rem 1rem;
+      margin: 0;
+    }
+
+    dt {
+      color: var(--m3c-on-surface-variant);
+      font-weight: 650;
+      white-space: nowrap;
+    }
+
+    dd {
+      margin: 0;
+      overflow-wrap: anywhere;
+    }
+  }
+
+  .system-credits {
+    margin: 0.75rem 0 0;
+    color: var(--m3c-on-surface-variant);
+
+    a {
+      color: var(--m3c-primary);
+    }
+  }
+
+  /* ---- dock ---- */
 
   .bar-anchor {
     display: contents;
@@ -1627,7 +1380,7 @@ PY`,
     align-items: center;
     justify-content: center;
     min-width: 5.25rem;
-    max-width: 10rem;
+    max-width: 12rem;
     height: 1.75rem;
     border: 0;
     border-radius: 0.5rem;
@@ -1665,50 +1418,6 @@ PY`,
       white-space: nowrap;
       font-weight: 650;
       line-height: 1.1;
-    }
-
-    &.launcher {
-      width: 2rem;
-      min-width: 2rem;
-      padding: 0;
-
-      :global(svg) {
-        width: 1.25rem;
-        height: 1.25rem;
-        object-fit: contain;
-        pointer-events: none;
-      }
-
-      span {
-        position: absolute;
-        width: 1px;
-        height: 1px;
-        overflow: hidden;
-        clip: rect(0 0 0 0);
-        white-space: nowrap;
-      }
-    }
-  }
-
-  .loader {
-    position: absolute;
-    z-index: 60;
-    inset: 0;
-    display: grid;
-    place-items: center;
-    align-content: center;
-    gap: 1rem;
-    background: var(--m3c-surface-container-lowest);
-    transition: opacity 140ms;
-
-    &.hidden {
-      visibility: hidden;
-      opacity: 0;
-    }
-
-    img {
-      width: min(50vw, 50vh, 24rem);
-      height: auto;
     }
   }
 </style>

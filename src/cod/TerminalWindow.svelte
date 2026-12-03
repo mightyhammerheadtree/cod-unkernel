@@ -11,10 +11,13 @@
     terminals: TerminalWindow[];
     open: boolean;
     activeTab: string;
+    /** The tab that cannot be closed (the machine's console). */
+    stickyTab?: string;
     onClose: () => void;
     onSelectTab: (id: string) => void;
     onToggleTask: (id: string) => void;
     onNewTerminal: () => void;
+    onTabClose?: (id: string) => void;
     onInput: (id: string, input: string) => void;
   };
 
@@ -22,10 +25,12 @@
     terminals,
     open,
     activeTab,
+    stickyTab,
     onClose,
     onSelectTab,
     onToggleTask,
     onNewTerminal,
+    onTabClose,
     onInput,
   }: Props = $props();
   let element = $state<HTMLDialogElement>();
@@ -105,21 +110,36 @@
         </div>
       </button>
       {#each shells() as terminal (terminal.id)}
-        <button
+        <div
+          class="terminal-tab-cell"
           class:active={activeTab === terminal.id}
-          aria-current={activeTab === terminal.id ? 'page' : undefined}
-          class="terminal-tab"
-          type="button"
-          onclick={() => onSelectTab(terminal.id)}
         >
-          <div class="terminal-tab-background m3-layer">
-            <span>{terminal.title}</span>
-          </div>
-        </button>
+          <button
+            class:active={activeTab === terminal.id}
+            aria-current={activeTab === terminal.id ? 'page' : undefined}
+            class="terminal-tab"
+            type="button"
+            onclick={() => onSelectTab(terminal.id)}
+          >
+            <div class="terminal-tab-background m3-layer">
+              <span>{terminal.title}</span>
+            </div>
+          </button>
+          {#if terminal.id !== stickyTab && onTabClose}
+            <button
+              aria-label={`Close ${terminal.title}`}
+              class="tab-close m3-layer"
+              type="button"
+              onclick={() => onTabClose(terminal.id)}
+            >
+              ×
+            </button>
+          {/if}
+        </div>
       {/each}
     </nav>
     <button
-      aria-label="New terminal"
+      aria-label="New shell"
       class="new-terminal"
       type="button"
       onclick={onNewTerminal}
@@ -190,7 +210,7 @@
   {:else}
     <div class="empty terminal-empty">
       <button class="m3-layer" type="button" onclick={onNewTerminal}
-        >+ bash</button
+        >+ shell</button
       >
     </div>
   {/if}
