@@ -34,6 +34,13 @@ export const UNKERNEL_VERSION = '0.3.0-261202-b033dc7';
 export const ALPINE_IMAGE_SHA256 =
   '2b4d5ce3a4eaec57d772bce26d15647b1fd9fd48d52eeb2563b3a1bd66735115';
 
+/**
+ * The commit of this repository that carries distros/alpine.erofs, pinned so
+ * the raw/jsDelivr fallbacks below serve those exact bytes forever (the
+ * image is sha256-checked whatever source answers).
+ */
+export const DISTRO_PIN = '40dfbfcc17a27e59ad185783daf8ede9be897144';
+
 const SDK_FILE = `unkernel@${UNKERNEL_VERSION}/dist/web.mjs`;
 
 /**
@@ -68,12 +75,11 @@ export const DISTRO_SOURCES: ReadonlyArray<{ name: string; url: string }> = [
   },
   {
     name: 'GitHub (raw)',
-    url: 'https://raw.githubusercontent.com/mightyhammerheadtree/cod-unkernel/main/distros/alpine.erofs',
+    url: `https://raw.githubusercontent.com/mightyhammerheadtree/cod-unkernel/${DISTRO_PIN}/distros/alpine.erofs`,
   },
   {
-    // Pinned to the commit that carries distros/alpine.erofs (immutable).
     name: 'jsDelivr (repo)',
-    url: 'https://cdn.jsdelivr.net/gh/mightyhammerheadtree/cod-unkernel@DISTRO_PIN/distros/alpine.erofs',
+    url: `https://cdn.jsdelivr.net/gh/mightyhammerheadtree/cod-unkernel@${DISTRO_PIN}/distros/alpine.erofs`,
   },
 ];
 

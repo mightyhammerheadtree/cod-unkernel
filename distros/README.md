@@ -44,5 +44,6 @@ To move to a newer unkernel release:
 1. Bump `UNKERNEL_VERSION` in `src/cod/unkernel.ts` (npm + jsDelivr URLs).
 2. Download the new release's `alpine.erofs` (GitHub release asset) and check
    its sha256 against the release's `distros.json`.
-3. Replace this file and the hash above and in `src/cod/unkernel.ts`, and the
-   jsDelivr-gh pin (commit SHA) if the file moved.
+3. Replace this file and the hash above and in `src/cod/unkernel.ts`
+   (`ALPINE_IMAGE_SHA256`), and update `DISTRO_PIN` there to the new commit
+   if the file moved (the raw/jsDelivr fallbacks serve that pinned commit).
