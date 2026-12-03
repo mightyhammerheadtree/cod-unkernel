@@ -98,6 +98,8 @@ export const DEFAULT_WISP_SERVERS: readonly string[] = [
 /** localStorage key for { wisp?: string[] | null, net?: boolean, mem?: number, distro?: "alpine" | "none" }. */
 export const CONFIG_KEY = 'cod-unkernel';
 
+import { APPS, syncGuestApps } from './apps';
+
 export type CodUnkernelConfig = {
   /** Wisp server URLs; null/omitted: DEFAULT_WISP_SERVERS. */
   wisp?: string[] | null;
@@ -293,7 +295,8 @@ export type BootStepId =
   | 'memory'
   | 'net'
   | 'linux'
-  | 'userspace';
+  | 'userspace'
+  | 'apps';
 
 export interface BootStep {
   id: BootStepId;
@@ -313,6 +316,7 @@ export const BOOT_STEPS: readonly BootStep[] = [
   { id: 'net', label: 'Network through Wisp' },
   { id: 'linux', label: 'Started Linux' },
   { id: 'userspace', label: 'Started the shell' },
+  { id: 'apps', label: 'Wrote the app catalog' },
 ];
 
 export interface StepUpdate {
@@ -719,6 +723,10 @@ export async function bootUnkernel(options: BootOptions): Promise<BootResult> {
     : null;
   update('userspace', 'active');
   void probeShell(vm, events, distroName);
+  // The app catalog (the `apps` and `help` commands, ~/.apps/<id>) is written
+  // once the guest answers exec; it waits for the shell rather than blocking
+  // the boot like the steps above.
+  void syncAppCatalog(vm, events, distroName !== null);
   return {
     vm,
     sdk,
@@ -758,6 +766,54 @@ async function probeShell(
     id: 'userspace',
     state: 'warn',
     detail: `no answer from the shell yet (${lastError}); the console still works`,
+  });
+}
+
+/**
+ * Write the app catalog into the guest (apps.ts): ~/.apps/<id> for every
+ * app, and the `help` and `apps` commands in ~/.local/bin. Waits for the
+ * shell the way probeShell does (exec/spawn need kwtty up), then syncs; the
+ * data disk keeps it, so a later boot rewrites it only when it changed.
+ */
+async function syncAppCatalog(
+  vm: UnkernelVm,
+  events: BootEvents,
+  hasDistro: boolean,
+): Promise<void> {
+  // No distro image (the base shell): no apk, no catalog — the Apps window
+  // says the machine needs an image.
+  if (!hasDistro) {
+    events.onStep({
+      id: 'apps',
+      state: 'warn',
+      detail: 'the base shell has no app catalog (boot with an Alpine image)',
+    });
+    return;
+  }
+  const deadline = Date.now() + 45_000;
+  let lastError = '';
+  while (Date.now() < deadline) {
+    try {
+      const result = await vm.exec('/bin/sh', ['-c', 'true'], { timeout: 5_000 });
+      if (result.exitCode === 0) {
+        await syncGuestApps(vm, (text) => events.onLog(text));
+        events.onStep({
+          id: 'apps',
+          state: 'ok',
+          detail: APPS.map((app) => app.id).join(', '),
+        });
+        return;
+      }
+      lastError = `exit ${result.exitCode}`;
+    } catch (error) {
+      lastError = messageOf(error);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 700));
+  }
+  events.onStep({
+    id: 'apps',
+    state: 'warn',
+    detail: `app catalog not written yet (${lastError}); the Apps window tries again`,
   });
 }
 

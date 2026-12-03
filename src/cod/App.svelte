@@ -22,6 +22,14 @@
     type UnkernelVm,
   } from './unkernel';
 
+  import {
+    APPS,
+    WRAP_SH,
+    probeAppStates,
+    syncGuestApps,
+    type CodApp,
+  } from './apps';
+
   type Props = {
     appWindow: Window;
   };
@@ -86,6 +94,14 @@
   let displayCanvasEl = $state<HTMLCanvasElement | undefined>(undefined);
   let dragState: { dx: number; dy: number } | undefined;
 
+  // The Apps window (unkernel.dev's launcher model, scoped to this machine):
+  // the catalog in src/cod/apps.ts, written into the guest at boot.
+  let appsOpen = $state(false);
+  let appStates = $state<Record<string, boolean>>({});
+  /** The id being installed in the guest right now, if any. */
+  let installingId = $state<string | null>(null);
+  let appInstallError = $state<string | null>(null);
+
   // Engine state: not UI, no reactivity needed (except the label source).
   let vm: UnkernelVm | null = null;
   let sdk: SdkLike | null = null;
@@ -130,6 +146,117 @@
       (terminal) => terminal.kind === 'terminal' && terminal.id !== CONSOLE_ID,
     ).length;
 
+  // ---- apps ----------------------------------------------------------------
+
+  const appTileState = (app: CodApp): string => {
+    if (installingId === app.id) return 'installing';
+    if (!app.installed) return 'ready';
+    return appStates[app.id] === false ? 'not installed' : 'ready';
+  };
+
+
+
+  /** The install state of every app (null: the machine is not running). */
+  const refreshAppStates = async (): Promise<Record<string, boolean> | null> => {
+    if (!vm || phase !== 'running') return null;
+    const states = await probeAppStates(vm);
+    if (states) appStates = states;
+    return states;
+  };
+
+  /**
+   * Install an app and open it: a Terminal tab on WRAP_SH (the site's), so
+   * the run shows its install and the app's own output, and the shell stays
+   * when it ends (./run.sh runs it again).
+   */
+  const launchApp = async (app: CodApp) => {
+    if (!vm || phase !== 'running' || installingId) return;
+    // The catalog may not be written yet (the boot's apps step can warn):
+    // write it now, so the tab finds ~/.apps/<id>.
+    if (distroName) {
+      try {
+        await syncGuestApps(vm, (text) =>
+          appendTerminal(BOOT_TASK_ID, 'stdout', text.endsWith('\n') ? text : `${text}\n`),
+        );
+      } catch (error) {
+        appInstallError = `Writing the app catalog failed: ${messageOf(error)}`;
+        return;
+      }
+    }
+    if (config.net === false || (config.wisp && config.wisp.length === 0)) {
+      appInstallError = `${app.title} needs the network (it fetches what it installs), and this machine booted without one. Set "wisp" in localStorage "cod-unkernel", or boot with the defaults.`;
+      return;
+    }
+    appInstallError = null;
+    installingId = app.id;
+    const id = `app-${app.id}`;
+    // A tab already open for this app: bring it up, do not restart it.
+    const existing = terminals.find((terminal) => terminal.id === id);
+    if (existing) {
+      if (existing.running) {
+        installingId = null;
+        terminalOpen = true;
+        activeTerminalTab = id;
+        return;
+      }
+      closeTab(id);
+    }
+    terminals = [
+      ...terminals,
+      {
+        id,
+        title: app.title,
+        kind: 'terminal',
+        running: true,
+        started: true,
+        failed: false,
+        collapsed: false,
+        lines: [
+          {
+            stream: 'system' as const,
+            text: `Starting the ${app.title} app… (the tab runs ~/.apps/${app.id}/run.sh)\n`,
+          },
+        ],
+      },
+    ];
+    activeTerminalTab = id;
+    terminalOpen = true;
+    try {
+      // sh -l, so run.sh gets the login environment (PATH, the apk hooks);
+      // the site passes the home-relative dir as $1 and the display as $2
+      // (launcher.ts start()).
+      const pty = await vm.spawn('/bin/sh', ['-lc', WRAP_SH, 'sh', `.apps/${app.id}`, app.id], {
+        cols: 132,
+        rows: 34,
+      });
+      ptys.set(id, pty);
+      void pumpPty(id, pty);
+      appWindow.setTimeout(syncTerminalSize, 50);
+    } catch (error) {
+      markTerminalFinished(id, true, `\nCould not start ${app.title}: ${messageOf(error)}\n`);
+      appInstallError = messageOf(error);
+    } finally {
+      installingId = null;
+      void refreshAppStates();
+    }
+  };
+
+  const removeApp = async (app: CodApp) => {
+    if (!vm || phase !== 'running') return;
+    appInstallError = null;
+    try {
+      const r = await vm.exec('/bin/sh', ['-c', `rm -rf "$HOME/.apps/${app.id}"`], {
+        timeout: 15_000,
+      });
+      if (r.exitCode !== 0)
+        throw new Error((r.stderr || r.stdout).trim() || `exit ${r.exitCode}`);
+      closeTab(`app-${app.id}`);
+      await refreshAppStates();
+    } catch (error) {
+      appInstallError = `Removing ${app.id} failed: ${messageOf(error)}`;
+    }
+  };
+
   // ---- boot ----------------------------------------------------------------
 
   const startBoot = async () => {
@@ -166,8 +293,10 @@
     terminalOpen = false;
     displayOpen = false;
     displayMode = null;
-    displayRenderFailed = false;
-    displayImageData = null;
+    appsOpen = false;
+    appStates = {};
+    installingId = null;
+    appInstallError = null;
     for (const pty of ptys.values()) {
       try {
         pty.kill();
@@ -261,6 +390,23 @@
     );
     markTerminalFinished(BOOT_TASK_ID, false, '\nBoot complete.\n');
     activeTerminalTab = CONSOLE_ID;
+    // The catalog is usually already written (the boot's apps step does it);
+    // this asks for it when it is not (the step warned, or there is no
+    // checklist to report it on).
+    if (result.distroName) {
+      void (async () => {
+        try {
+          const states = await refreshAppStates();
+          if (states) return;
+          await syncGuestApps(result.vm, (text) =>
+            appendTerminal(BOOT_TASK_ID, 'stdout', text.endsWith('\n') ? text : `${text}\n`),
+          );
+          appStates = (await probeAppStates(result.vm)) ?? {};
+        } catch (error) {
+          appInstallError = `Writing the app catalog failed: ${messageOf(error)}`;
+        }
+      })();
+    }
     // The boot screen shows for a moment (the tux and the timings), then
     // fades as the Terminal window takes the stage.
     appWindow.setTimeout(() => {
@@ -292,6 +438,8 @@
       }
     }
     ptys.clear();
+    appsOpen = false;
+    appStates = {};
     terminals = terminals.map((terminal) => {
       if (terminal.id === CONSOLE_ID) {
         return {
@@ -848,11 +996,66 @@
         <div class="display-idle">
           No program has the display open.
           <br />
-          Try <code>glimmer</code>, or any program that draws to
+          In a terminal run <code>paint-test</code> (its first run installs
+          Bun, the same as the Bun app), or any program that draws to
           <code>/dev/fb0</code>.
         </div>
       {/if}
     </div>
+  </div>
+{/if}
+
+<!-- The Apps window: the catalog (unkernel.dev's launcher model, scoped here). -->
+{#if appsOpen}
+  <div class="apps-window">
+    <h2>Apps</h2>
+    <p class="apps-note">
+      Apps are scripts and packages written into the machine (~/.apps/&lt;id&gt;),
+      installed and run from a Terminal tab. The same catalog is in the
+      machine's shell: <code>apps</code>, <code>help</code>.
+    </p>
+    {#if appInstallError}
+      <p class="apps-error">{appInstallError}</p>
+    {/if}
+    <ul class="app-list">
+      {#each APPS as app (app.id)}
+        {@const state = appTileState(app)}
+        <li class="app-tile">
+          <button
+            class="app-open"
+            type="button"
+            title={state === 'not installed' ? `Install and run ${app.title}` : `Open ${app.title}`}
+            onclick={() => void launchApp(app)}
+          >
+            <span class="app-glyph" aria-hidden="true">{app.glyph ?? app.title.charAt(0)}</span>
+            <span class="app-names">
+              <span class="app-title">{app.title}</span>
+              <span class="app-state" data-state={state}>
+                {state === 'installing'
+                  ? 'installing…'
+                  : state === 'not installed'
+                    ? 'not installed'
+                    : app.needsNet
+                      ? 'installs itself on first use'
+                      : 'ready'}
+              </span>
+            </span>
+          </button>
+          <p class="app-desc">{app.desc}</p>
+          {#if app.needsNet && (config.net === false || (config.wisp && config.wisp.length === 0))}
+            <p class="app-net">this machine has no network device</p>
+          {/if}
+          <button
+            class="app-remove"
+            type="button"
+            title={`Remove ${app.title}'s files from the machine (~/.apps/${app.id})`}
+            onclick={() => void removeApp(app)}
+          >
+            remove
+          </button>
+        </li>
+      {/each}
+    </ul>
   </div>
 {/if}
 
@@ -912,6 +1115,22 @@
     </button>
     <button
       class="app-entry m3-layer"
+      class:alive={appsOpen || APPS.some((app) => terminals.some((t) => t.id === `app-${app.id}` && t.running))}
+      type="button"
+      title="Apps — the app catalog"
+      aria-expanded={appsOpen}
+      onclick={() => {
+        appsOpen = !appsOpen;
+        if (appsOpen) {
+          systemOpen = false;
+          void refreshAppStates();
+        }
+      }}
+    >
+      <span>Apps</span>
+    </button>
+    <button
+      class="app-entry m3-layer"
       class:alive={displayMode !== null}
       type="button"
       title="Display — the guest's /dev/fb0"
@@ -927,7 +1146,10 @@
       aria-expanded={systemOpen}
       onclick={() => {
         systemOpen = !systemOpen;
-        if (systemOpen) displayOpen = false;
+        if (systemOpen) {
+          displayOpen = false;
+          appsOpen = false;
+        }
       }}
     >
       <span>{machineLabel}</span>
@@ -1262,6 +1484,147 @@
   }
 
   /* ---- system card ---- */
+
+  .apps-window {
+    position: fixed;
+    z-index: 95;
+    bottom: 3rem;
+    left: 50%;
+    width: min(34rem, calc(100vw - 1rem));
+    max-height: min(70dvh, 34rem);
+    overflow-y: auto;
+    translate: -50% 0;
+    padding: 1rem 1.25rem;
+    border-radius: 1rem;
+    background: var(--m3c-surface-container-low);
+    color: var(--m3c-on-surface);
+    box-shadow: 0 1rem 3rem rgb(0 0 0 / 35%);
+    font-size: 0.8125rem;
+
+    h2 {
+      margin: 0 0 0.5rem;
+      font-size: 1rem;
+    }
+  }
+
+  .apps-note {
+    margin: 0 0 0.75rem;
+    color: var(--m3c-on-surface-variant);
+    font-size: 0.75rem;
+    line-height: 1.4;
+
+    code {
+      padding: 0 0.25rem;
+      border-radius: 0.25rem;
+      background: var(--m3c-surface-container-high);
+    }
+  }
+
+  .apps-error {
+    margin: 0 0 0.75rem;
+    padding: 0.5rem 0.75rem;
+    border-radius: 0.5rem;
+    background: var(--m3c-error-container);
+    color: var(--m3c-on-error-container);
+    font-size: 0.75rem;
+    line-height: 1.4;
+  }
+
+  .app-list {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .app-tile {
+    padding: 0.625rem 0.75rem;
+    border-radius: 0.75rem;
+    background: var(--m3c-surface-container);
+  }
+
+  .app-open {
+    display: flex;
+    align-items: center;
+    gap: 0.625rem;
+    width: 100%;
+    border: 0;
+    padding: 0;
+    background: none;
+    color: inherit;
+    text-align: left;
+    cursor: pointer;
+    font: inherit;
+
+    &:hover .app-title {
+      text-decoration: underline;
+    }
+  }
+
+  .app-glyph {
+    display: grid;
+    place-items: center;
+    width: 2.25rem;
+    height: 2.25rem;
+    flex: none;
+    border-radius: 0.625rem;
+    background: var(--m3c-primary-container);
+    color: var(--m3c-on-primary-container);
+    font-size: 1.125rem;
+  }
+
+  .app-names {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+
+  .app-title {
+    font-weight: 650;
+  }
+
+  .app-state {
+    color: var(--m3c-on-surface-variant);
+    font-size: 0.6875rem;
+
+    &[data-state='not installed'] {
+      color: var(--m3c-error);
+    }
+
+    &[data-state='installing'] {
+      color: var(--m3c-primary);
+    }
+  }
+
+  .app-desc {
+    margin: 0.375rem 0 0;
+    color: var(--m3c-on-surface-variant);
+    font-size: 0.75rem;
+    line-height: 1.4;
+  }
+
+  .app-net {
+    margin: 0.25rem 0 0;
+    color: var(--m3c-error);
+    font-size: 0.6875rem;
+  }
+
+  .app-remove {
+    margin-top: 0.375rem;
+    border: 0;
+    padding: 0;
+    background: none;
+    color: var(--m3c-on-surface-variant);
+    cursor: pointer;
+    font-size: 0.6875rem;
+    text-decoration: underline;
+
+    &:hover {
+      color: var(--m3c-error);
+    }
+  }
 
   .system-card {
     position: fixed;

@@ -47,10 +47,18 @@ screen, then the Terminal window opens on the machine's console.
   it.
 - **Shell**: the Terminal window's console tab *is* the machine's console;
   **+** opens more shell tabs; the Tasks tab shows the boot log and SDK
-  messages. `poweroff` shuts the machine down; **Power on** boots it again.
+  messages. `cod-help` lists the machine's commands; `poweroff` shuts the
+  machine down; **Power on** boots it again.
+- **Apps**: the **Apps** window in the dock lists the catalog (today: **Bun**
+  — the JavaScript runtime, installed into the machine on first use). An app
+  is scripts and packages written into the machine under `~/.apps/<id>`
+  (unkernel.dev's launcher model, scoped to Cod): opening one runs its
+  `run.sh` in a Terminal tab; `apps` and `apps install <id>` do the same at
+  the console, `cod-help` lists everything.
 - **Display**: a program that draws to `/dev/fb0` opens a Display window
-  (try `glimmer` in the shell). Its keyboard and mouse go to the guest while
-  it has focus; the mouse moves, clicks and wheel are mapped to evdev.
+  (try `paint-test` in the shell — it draws with Bun, so its first run
+  installs Bun). Its keyboard and mouse go to the guest while it has focus;
+  the mouse moves, clicks and wheel are mapped to evdev.
 - **Sound**: ALSA (`hw:0,0`) and OSS (`/dev/dsp`) output starts on your first
   click or keypress, per browser autoplay rules.
 - **Persistence**: the guest mounts the distro read-only and keeps its
