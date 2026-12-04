@@ -19,19 +19,16 @@
         listener: (event: Event) => void,
       ): void;
     };
+    /** What the pty said before this component could attach. */
+    initial?: string;
     /** Whether the program behind it is still running. */
     running?: boolean;
     onClose?: () => void;
   };
 
-  let { pty, running = false, onClose }: Props = $props();
+  let { pty, initial = '', running = false, onClose }: Props = $props();
 
   const MAX_LINES = 4000;
-  let output = $state('');
-  let input = $state('');
-  let pre: HTMLPreElement;
-  let inputEl: HTMLInputElement;
-  let attached = false;
 
   const strip = (text: string) =>
     // eslint-disable-next-line no-control-regex
@@ -40,6 +37,14 @@
   // One decoder for the life of the terminal: a multibyte character split
   // across two pty chunks must not turn into replacement characters.
   const decoder = new TextDecoder();
+
+  // Capturing `initial` once is the point: one terminal instance per shell.
+  // svelte-ignore state_referenced_locally
+  let output = $state(strip(initial));
+  let input = $state('');
+  let pre: HTMLPreElement;
+  let inputEl: HTMLInputElement;
+  let attached = false;
 
   const onData = (event: Event) => {
     const data = (event as Event & { data?: string | Uint8Array }).data;

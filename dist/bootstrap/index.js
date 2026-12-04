@@ -1,4 +1,4 @@
-import{n as e,t}from"../app-RJFZZEsr.js";var n=`body {
+import{n as e,t}from"../app-C1_qRaRT.js";var n=`body {
   grid-template-rows: 1fr auto;
   place-items: center;
   height: 100dvh;

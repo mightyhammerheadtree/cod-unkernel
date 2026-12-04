@@ -268,6 +268,14 @@ export async function loadGexRuntime(
   const bases: Array<{ name: string; base: string }> = [];
   const proxy = await startProxy(onLog);
   if (proxy) bases.push({ name: 'same-origin proxy', base: proxy });
+  // A host that serves the package itself (gex's own deployment model: the
+  // runtime beside the page) answers here too, proxy or no proxy.
+  const href = globalThis.location?.href;
+  if (href && /^https?:/.test(href))
+    bases.push({
+      name: 'this origin',
+      base: new URL(GEX_PROXY_PATH, href).href,
+    });
   for (const mirror of GEX_MIRRORS)
     bases.push({ name: mirror.name, base: runtimeBase(mirror) });
   for (const { name, base } of bases) {
@@ -449,6 +457,9 @@ export interface GexShell {
   readonly id: string;
   readonly process: GexProcess;
   readonly pty: GexPty | null;
+  /** What the pty said between spawn and the caller attaching — the startup
+   *  prompt, mostly. Attaching later would lose it. */
+  readonly initial: string;
   readonly exited: Promise<{ code: number; signal: string | null }>;
 }
 
@@ -561,11 +572,19 @@ export async function bootGexMachine(
   await sys.boot();
 
   // The image's boot script (the runtime brings what the image lacks: no
-  // init, no desktop, no X server of its own).
+  // init, no desktop, no X server of its own). It normally ends at once;
+  // wait for it a bounded time so a looping script cannot hold Start.
   try {
     const boot = sys.spawn(['/etc/gex/boot'], { detached: true });
-    const end = await boot.exited;
-    log(`/etc/gex/boot ended (code ${end.code}${end.signal ? `, ${end.signal}` : ''})`);
+    const ended = boot.exited.then((end) => {
+      log(
+        `/etc/gex/boot ended (code ${end.code}${end.signal ? `, ${end.signal}` : ''})`,
+      );
+    });
+    await Promise.race([
+      ended,
+      new Promise((resolve) => setTimeout(resolve, 15_000)),
+    ]);
   } catch (error) {
     log(`/etc/gex/boot did not run: ${error instanceof Error ? error.message : String(error)}`);
   }
@@ -584,10 +603,26 @@ export async function bootGexMachine(
       });
       if (!process.pty)
         throw new CodGexError('the shell came up without a terminal');
+      // Collect whatever the pty says before the caller can attach: the
+      // startup prompt and any early output would otherwise be lost in the
+      // gap between spawn and the terminal's first listener.
+      const early: string[] = [];
+      const decoder = new TextDecoder();
+      const collect = (event: Event) => {
+        const data = (event as Event & { data?: string | Uint8Array }).data;
+        if (data === undefined) return;
+        early.push(
+          typeof data === 'string' ? data : decoder.decode(data, { stream: true }),
+        );
+      };
+      process.pty.addEventListener('data', collect);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      process.pty.removeEventListener('data', collect);
       return {
         id: `gex-shell-${Math.random().toString(36).slice(2, 8)}`,
         process,
         pty: process.pty,
+        initial: early.join(''),
         exited: process.exited,
       };
     },

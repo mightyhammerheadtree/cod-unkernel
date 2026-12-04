@@ -53,10 +53,11 @@ self.addEventListener('fetch', (event) => {
   // Only package files: no traversal, no absolute URLs, no queries beyond
   // the cache-busters the runtime may add.
   if (!name || name.startsWith('/') || name.split('/').includes('..')) return;
-  event.respondWith(proxy(name, url.search, request.method));
+  event.respondWith(proxy(name, url.search, request, event));
 });
 
-async function proxy(name, search, method) {
+async function proxy(name, search, request, event) {
+  const method = request.method;
   const problems = [];
   for (const mirror of MIRRORS) {
     try {
@@ -89,8 +90,15 @@ async function proxy(name, search, method) {
       problems.push(error instanceof Error ? error.message : String(error));
     }
   }
-  return new Response(
-    `gex proxy: no CDN served ${name} (${problems.join('; ')})`,
-    { status: 502, headers: { 'Content-Type': 'text/plain' } },
-  );
+  // No CDN served it: let the request fall through to the origin, where a
+  // host that serves the package itself may still answer (gex's own
+  // deployment model). A 404 from there is the honest final answer.
+  try {
+    return await fetch(request);
+  } catch {
+    return new Response(
+      `gex proxy: no CDN served ${name} (${problems.join('; ')})`,
+      { status: 502, headers: { 'Content-Type': 'text/plain' } },
+    );
+  }
 }

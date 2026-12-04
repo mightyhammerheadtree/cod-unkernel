@@ -1190,13 +1190,13 @@
           {formatMiB(gexProgress.loaded)} / {formatMiB(gexProgress.total)}
         {/if}
       </p>
-      {#if gexLogs.length}
-        <ul class="gex-log">
-          {#each gexLogs as line (gexLogs.indexOf(line))}
-            <li>{line}</li>
-          {/each}
-        </ul>
-      {/if}
+    {/if}
+    {#if gexLogs.length}
+      <ul class="gex-log">
+        {#each gexLogs as line (gexLogs.indexOf(line))}
+          <li>{line}</li>
+        {/each}
+      </ul>
     {/if}
 
     {#if gexPhase === 'failed' && gexError}
@@ -1230,6 +1230,7 @@
         <div class="gex-shell">
           <GexTerminal
             pty={gexShellRef.pty!}
+            initial={gexShellRef.initial}
             running={gexShellRunning}
             onClose={() => {
               gexShellRef = null;
