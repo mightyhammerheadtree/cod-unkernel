@@ -20,7 +20,7 @@ Cod is one ESM module, served from this repository through jsDelivr (the
 
 ```js
 await import(
-  'https://cdn.jsdelivr.net/gh/mightyhammerheadtree/cod-unkernel@7d34cdd8d93b02b4e2b2d6191ff3762c55e279ad/dist/bootstrap/index.js'
+  'https://cdn.jsdelivr.net/gh/mightyhammerheadtree/cod-unkernel@5f2e6767ebae44b2d5efee4bdbcf32cb07dca771/dist/bootstrap/index.js'
 )
 ```
 
@@ -47,24 +47,25 @@ the entry is `dist/bootstrap/index.js`, which pulls in the shared
   WebAssembly module with JSPI). Boot takes well under a second once the
   ~16 MiB of assets are cached by the CDN.
 - **Networking** through Wisp proxies (TCP+UDP over one WebSocket):
-  `wss://wisp.unkernel.dev:6680/` first, then `wss://wisp.mercurywork.shop/`
-  — both are raced, and whichever completes the handshake first carries the
-  traffic. `curl`, `wget`, `apk`, browsers in the guest, … all work through
-  it.
+  `wss://wisp.unkernel.dev:6680/`, `wss://wisp.unkernel.dev/`,
+  `wss://wisp.mercurywork.shop/`, `wss://anura.pro/` and
+  `wss://truffled.lol/wisp/` are all raced, and whichever completes the
+  handshake first carries the traffic. `curl`, `wget`, `apk`, browsers in
+  the guest, … all work through it.
 - **Shell**: the Terminal window's console tab *is* the machine's console;
   **+** opens more shell tabs; the Tasks tab shows the boot log and SDK
   messages. `cod-help` lists the machine's commands; `poweroff` shuts the
   machine down; **Power on** boots it again.
-- **Apps**: the **Apps** window in the dock lists the catalog (today: **Bun**
-  — the JavaScript runtime, installed into the machine on first use). An app
-  is scripts and packages written into the machine under `~/.apps/<id>`
-  (unkernel.dev's launcher model, scoped to Cod): opening one runs its
-  `run.sh` in a Terminal tab; `apps` and `apps install <id>` do the same at
-  the console, `cod-help` lists everything.
+- **Apps**: the **Apps** window in the dock lists the catalog — empty for
+  now (Bun was removed; not needed). An app is scripts and packages written
+  into the machine under `~/.apps/<id>` (unkernel.dev's launcher model,
+  scoped to Cod): opening one runs its `run.sh` in a Terminal tab; `apps`
+  and `apps install <id>` do the same at the console, `cod-help` lists
+  everything. The machinery stays for whatever lands here.
 - **Display**: a program that draws to `/dev/fb0` opens a Display window
-  (try `paint-test` in the shell — it draws with Bun, so its first run
-  installs Bun). Its keyboard and mouse go to the guest while it has focus;
-  the mouse moves, clicks and wheel are mapped to evdev.
+  (try `paint-test` in the shell — it draws with Bun, which the image's own
+  shim installs on its first call). Its keyboard and mouse go to the guest
+  while it has focus; the mouse moves, clicks and wheel are mapped to evdev.
 - **Sound**: ALSA (`hw:0,0`) and OSS (`/dev/dsp`) output starts on your first
   click or keypress, per browser autoplay rules.
 - **Persistence**: the guest mounts the distro read-only and keeps its
@@ -102,6 +103,20 @@ Programs' network goes out through the same Wisp proxies as the machine's.
   the page's to fix.
 - **One machine per page**: the runtime allows one `System` per page for its
   life; starting gex again needs a reload.
+- **Files from this device**: the gex window's Files section takes files
+  picked from this computer (or dropped on the window) and copies them into
+  the machine under `/root/uploads`, mode 755, with a run button for what gex
+  can execute — Linux ELFs for arm64, x86-64, i386, and scripts. A Windows
+  .exe is uploaded but not runnable (gex has no Wine), and says so. A whole
+  folder can be mounted read-only at `/mnt/host` (the browser's folder
+  picker), so the guest sees the device's files in place.
+- **Isolation is the host's job, not the worker's**: tested in Chromium,
+  COOP/COEP headers a service worker injects into a navigation response do
+  *not* make the page isolated — only the real network response does. So a
+  page whose host sets neither header cannot be talked into it; the gex
+  window says which case it is (embedded frame → "open in its own tab",
+  opened-from-another-site tab → use the harness or a host that sets the
+  headers) instead of pretending.
 
 ## Local harness (gex, and Cod without CodeHS)
 
@@ -156,8 +171,9 @@ JSON in the CodeHS tab's `localStorage` under the key `cod-unkernel`:
 }
 ```
 
-- `wisp` — Wisp server URLs to race (default: unkernel's, then Mercury
-  Workshop's). gex uses the first one for its programs' network.
+- `wisp` — Wisp server URLs to race (default: unkernel's two, Mercury
+  Workshop's, `anura.pro`, `truffled.lol/wisp/`). gex uses the first one for
+  its programs' network.
 - `net` — `false` gives the guest no network device at all (and gex no
   network).
 - `mem` — kernel memory in MiB (default: automatic — 512 on phones, 2048

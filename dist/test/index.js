@@ -1,1 +1,1 @@
-import{t as e}from"../app-C1_qRaRT.js";e(`local`,window,null);
+import{t as e}from"../app-BqqDEIX6.js";e(`local`,window,null);

@@ -34,13 +34,20 @@
 
   import GexTerminal from './GexTerminal.svelte';
   import {
+    GEX_HOST_MOUNT,
+    GEX_TREE_STORE,
+    GEX_UPLOAD_DIR,
     bootGexMachine,
     checkGexSupport,
+    describeCompat,
+    gexBlocker,
     gexMachine,
+    mountHostDirectory,
+    uploadFiles,
     CodGexError,
-    GEX_TREE_STORE,
     type GexMachine,
     type GexShell,
+    type UploadedFile,
   } from './gex';
 
   type Props = {
@@ -126,6 +133,16 @@
   let gexArch = $state<string | null>(null);
   let gexShellRef = $state<GexShell | null>(null);
   let gexShellRunning = $state(false);
+  /** Files brought from this device into the machine, and the folder (if
+   *  any) mounted read-only at /mnt/host. */
+  let gexUploads = $state<UploadedFile[]>([]);
+  let gexMountName = $state<string | null>(null);
+  let gexFileBusy = $state(false);
+
+  const gexBlockerNow = gexBlocker();
+  const hasFolderPicker =
+    typeof (globalThis as { showDirectoryPicker?: unknown })
+      .showDirectoryPicker === 'function';
 
   // Engine state: not UI, no reactivity needed (except the label source).
   let vm: UnkernelVm | null = null;
@@ -361,6 +378,79 @@
         .catch(() => {});
     } catch (error) {
       appendGexLog(`gex shell: ${messageOf(error)}`);
+    }
+  };
+
+  /** Files picked (or dropped) on this device: read them here, write them
+   *  into the machine under /root/uploads, mode 755. */
+  const takeHostFiles = async (files: FileList | File[]) => {
+    const machine = gexMachineRef;
+    if (!machine || gexPhase !== 'running' || gexFileBusy) return;
+    gexFileBusy = true;
+    try {
+      const picked: Array<{ name: string; bytes: Uint8Array }> = [];
+      for (const file of Array.from(files)) {
+        picked.push({
+          name: file.name,
+          bytes: new Uint8Array(await file.arrayBuffer()),
+        });
+      }
+      const uploaded = await uploadFiles(machine, picked);
+      gexUploads = [...gexUploads, ...uploaded];
+      appendGexLog(
+        `uploaded ${uploaded.length} file(s) into ${GEX_UPLOAD_DIR} ` +
+          `(${uploaded.map((u) => u.label).join(', ')})`,
+      );
+    } catch (error) {
+      appendGexLog(`upload failed: ${messageOf(error)}`);
+    } finally {
+      gexFileBusy = false;
+    }
+  };
+
+  /** Run an uploaded file in the machine and report what it said. */
+  const runUpload = async (upload: UploadedFile) => {
+    const machine = gexMachineRef;
+    if (!machine) return;
+    appendGexLog(`running ${upload.path} …`);
+    try {
+      const result = await machine.run([upload.path]);
+      const head = (result.stdout || result.stderr).trim().slice(0, 200);
+      appendGexLog(
+        `${upload.label}: exit ${result.code}${head ? ` — ${head}` : ''}`,
+      );
+    } catch (error) {
+      appendGexLog(`${upload.label}: ${messageOf(error)}`);
+    }
+  };
+
+  /** Mount a folder from this device read-only at /mnt/host. */
+  const mountHostFolder = async () => {
+    const machine = gexMachineRef;
+    if (!machine || gexPhase !== 'running' || gexFileBusy) return;
+    const picker = (
+      globalThis as {
+        showDirectoryPicker?: (options?: { mode?: string }) => Promise<
+          FileSystemDirectoryHandle
+        >;
+      }
+    ).showDirectoryPicker;
+    if (!picker) {
+      appendGexLog('this browser has no folder picker (showDirectoryPicker)');
+      return;
+    }
+    gexFileBusy = true;
+    try {
+      const handle = await picker.call(globalThis, { mode: 'read' });
+      await mountHostDirectory(machine, handle);
+      gexMountName = handle.name;
+      appendGexLog(
+        `${handle.name} mounted read-only at ${GEX_HOST_MOUNT} — the guest sees it with ls`,
+      );
+    } catch (error) {
+      appendGexLog(`folder mount: ${messageOf(error)}`);
+    } finally {
+      gexFileBusy = false;
     }
   };
 
@@ -1104,7 +1194,7 @@
           No program has the display open.
           <br />
           In a terminal run <code>paint-test</code> (its first run installs
-          Bun, the same as the Bun app), or any program that draws to
+          Bun via the image's shim), or any program that draws to
           <code>/dev/fb0</code>.
         </div>
       {/if}
@@ -1121,6 +1211,14 @@
       installed and run from a Terminal tab. The same catalog is in the
       machine's shell: <code>apps</code>, <code>help</code>.
     </p>
+    {#if APPS.length === 0}
+      <p class="apps-note">
+        The catalog is empty — Bun was removed (not needed). The machinery
+        stays: an app is scripts written into the machine under
+        ~/.apps/&lt;id&gt;, and <code>apps install &lt;id&gt;</code> works at
+        the console for whatever lands here.
+      </p>
+    {/if}
     {#if appInstallError}
       <p class="apps-error">{appInstallError}</p>
     {/if}
@@ -1167,7 +1265,17 @@
 {/if}
 
 {#if gexOpen}
-  <div class="gex-window">
+  <div
+    class="gex-window"
+    role="region"
+    aria-label="gex window — drop files here to upload them into the machine"
+    ondragover={(event) => event.preventDefault()}
+    ondrop={(event) => {
+      event.preventDefault();
+      const files = event.dataTransfer?.files;
+      if (files && files.length > 0) void takeHostFiles(files);
+    }}
+  >
     <h2>gex</h2>
     <p class="apps-note">
       A second machine beside this tab's Linux: gex runs unmodified Linux
@@ -1211,6 +1319,16 @@
       {#if gexError.hint}
         <p class="error-hint">{gexError.hint}</p>
       {/if}
+      {#if gexBlockerNow === 'iframe'}
+        <button
+          class="gex-start m3-layer"
+          type="button"
+          onclick={() =>
+            globalThis.open(globalThis.location?.href ?? '', '_blank')}
+        >
+          Open this page in its own tab
+        </button>
+      {/if}
     {/if}
 
     {#if gexPhase === 'running' && gexMachineRef}
@@ -1247,6 +1365,66 @@
           Open a shell
         </button>
       {/if}
+
+      <div class="gex-files">
+        <h3>Files from this device</h3>
+        <p class="apps-note">
+          Pick files — or drop them on this window: they are copied into the
+          machine under <code>{GEX_UPLOAD_DIR}</code>, mode 755. gex runs
+          Linux programs, and this machine translates one architecture —
+          each file's badge says whether it runs here. A Windows .exe is
+          uploaded but cannot run: there is no Wine in there.
+        </p>
+        <div class="gex-file-row">
+          <label class="gex-pick m3-layer">
+            {gexFileBusy ? 'Working…' : 'Choose files…'}
+            <input
+              type="file"
+              multiple
+              hidden
+              onchange={(event) => {
+                const files = event.currentTarget.files;
+                if (files && files.length > 0) void takeHostFiles(files);
+                event.currentTarget.value = '';
+              }}
+            />
+          </label>
+          {#if hasFolderPicker}
+            <button
+              class="gex-pick m3-layer"
+              type="button"
+              disabled={gexFileBusy}
+              onclick={() => void mountHostFolder()}
+            >
+              Mount a folder…
+            </button>
+          {/if}
+        </div>
+        {#if gexMountName}
+          <p class="gex-mount">{GEX_HOST_MOUNT} ← {gexMountName} (read-only)</p>
+        {/if}
+        {#if gexUploads.length > 0}
+          <ul class="gex-upload-list">
+            {#each gexUploads as upload (upload.path)}
+              <li>
+                <span class="gex-upload-name">{upload.label}</span>
+                <span class="gex-upload-meta">
+                  {formatMiB(upload.size)} · {describeCompat(upload.compat)}
+                </span>
+                {#if upload.compat.runnable}
+                  <button
+                    class="gex-run m3-layer"
+                    type="button"
+                    onclick={() => void runUpload(upload)}
+                  >
+                    run
+                  </button>
+                {/if}
+              </li>
+            {/each}
+          </ul>
+        {/if}
+      </div>
     {/if}
   </div>
 {/if}
@@ -1774,6 +1952,73 @@
     height: min(40dvh, 22rem);
     border-radius: 0.75rem;
     overflow: hidden;
+  }
+  .gex-files {
+    margin-top: 0.75rem;
+    border-top: 1px solid
+      color-mix(in srgb, var(--m3c-on-surface) 14%, transparent);
+    padding-top: 0.5rem;
+
+    h3 {
+      margin: 0 0 0.25rem;
+      font-size: 0.875rem;
+    }
+  }
+  .gex-file-row {
+    display: flex;
+    gap: 0.5rem;
+    margin: 0.5rem 0;
+    flex-wrap: wrap;
+  }
+  .gex-pick {
+    padding: 0.35rem 0.9rem;
+    border-radius: 0.75rem;
+    border: 1px solid
+      color-mix(in srgb, var(--m3c-on-surface) 24%, transparent);
+    background: transparent;
+    color: var(--m3c-on-surface);
+    font: inherit;
+    cursor: pointer;
+  }
+  .gex-mount {
+    margin: 0.25rem 0;
+    font-family: var(--sc-term-font, monospace);
+    font-size: 0.75rem;
+  }
+  .gex-upload-list {
+    list-style: none;
+    margin: 0.5rem 0 0;
+    padding: 0;
+
+    li {
+      display: flex;
+      align-items: baseline;
+      gap: 0.5rem;
+      padding: 0.25rem 0;
+      border-bottom: 1px solid
+        color-mix(in srgb, var(--m3c-on-surface) 8%, transparent);
+    }
+  }
+  .gex-upload-name {
+    font-family: var(--sc-term-font, monospace);
+    font-size: 0.75rem;
+    overflow-wrap: anywhere;
+  }
+  .gex-upload-meta {
+    color: color-mix(in srgb, var(--m3c-on-surface) 65%, transparent);
+    font-size: 0.75rem;
+    flex: 1;
+  }
+  .gex-run {
+    padding: 0.1rem 0.7rem;
+    border-radius: 0.6rem;
+    border: 1px solid
+      color-mix(in srgb, var(--m3c-on-surface) 24%, transparent);
+    background: transparent;
+    color: var(--m3c-on-surface);
+    font: inherit;
+    font-size: 0.75rem;
+    cursor: pointer;
   }
 
   .apps-note {
