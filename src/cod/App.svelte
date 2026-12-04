@@ -8,8 +8,10 @@
   import {
     BOOT_STEPS,
     CodBootError,
+    DEFAULT_WISP_SERVERS,
     UNKERNEL_VERSION,
     bootUnkernel,
+    formatMiB,
     readConfig,
     shutdown,
     type BootResult,
@@ -29,6 +31,17 @@
     syncGuestApps,
     type CodApp,
   } from './apps';
+
+  import GexTerminal from './GexTerminal.svelte';
+  import {
+    bootGexMachine,
+    checkGexSupport,
+    gexMachine,
+    CodGexError,
+    GEX_TREE_STORE,
+    type GexMachine,
+    type GexShell,
+  } from './gex';
 
   type Props = {
     appWindow: Window;
@@ -101,6 +114,18 @@
   /** The id being installed in the guest right now, if any. */
   let installingId = $state<string | null>(null);
   let appInstallError = $state<string | null>(null);
+
+  // The gex window: a second machine in the tab (see gex.ts). gex boots on
+  // its own — it is the page's System, beside the guest, not inside it.
+  let gexOpen = $state(false);
+  let gexPhase: 'idle' | 'booting' | 'running' | 'failed' = $state('idle');
+  let gexError = $state<{ message: string; problems: string[]; hint?: string } | null>(null);
+  let gexLogs = $state<string[]>([]);
+  let gexProgress = $state<{ loaded: number; total: number } | null>(null);
+  let gexMachineRef = $state<GexMachine | null>(gexMachine());
+  let gexArch = $state<string | null>(null);
+  let gexShellRef = $state<GexShell | null>(null);
+  let gexShellRunning = $state(false);
 
   // Engine state: not UI, no reactivity needed (except the label source).
   let vm: UnkernelVm | null = null;
@@ -254,6 +279,88 @@
       await refreshAppStates();
     } catch (error) {
       appInstallError = `Removing ${app.id} failed: ${messageOf(error)}`;
+    }
+  };
+
+  // ---- gex -----------------------------------------------------------------
+
+  const appendGexLog = (text: string) => {
+    gexLogs = [...gexLogs.slice(-199), text];
+  };
+
+  /** Boot the page's gex machine and open a shell on it. One machine per
+   *  page for its life: starting again needs a reload (the runtime's rule). */
+  const bootGex = async () => {
+    if (gexPhase === 'booting' || gexPhase === 'running') return;
+    const support = checkGexSupport();
+    if (!support.sharedMemory) {
+      gexError = {
+        message: 'This page is not cross-origin isolated, so gex cannot run',
+        problems: [
+          'SharedArrayBuffer is unavailable: the page needs COOP: same-origin and COEP: require-corp',
+        ],
+        hint: "Serve this page with Cross-Origin-Opener-Policy: same-origin and Cross-Origin-Embedder-Policy: require-corp (pnpm run dev does both), then open it again.",
+      };
+      gexPhase = 'failed';
+      return;
+    }
+    gexPhase = 'booting';
+    gexError = null;
+    gexLogs = [];
+    gexProgress = null;
+    appendGexLog(`gex: Debian tree store "${GEX_TREE_STORE}" (installs persist)`);
+    try {
+      const machine = await bootGexMachine({
+        // net:false or an empty wisp list: gex programs get no network;
+        // no config at all: the runtime's default server.
+        wisp:
+          config.net === false
+            ? null
+            : config.wisp
+              ? (config.wisp[0] ?? null)
+              : undefined,
+        events: {
+          onLog: appendGexLog,
+          onProgress: (_stage, loaded, total) => {
+            gexProgress = { loaded, total };
+          },
+        },
+      });
+      gexMachineRef = machine;
+      gexArch = machine.arch();
+      gexPhase = 'running';
+      appendGexLog(`gex machine running (${machine.describe().phase}, arch ${gexArch ?? '?'})`);
+      await openGexShell();
+    } catch (error) {
+      const e = error instanceof CodGexError ? error : null;
+      gexError = {
+        message: messageOf(error),
+        problems: e?.problems ?? [],
+        hint: e?.hint,
+      };
+      gexPhase = 'failed';
+      appendGexLog(`gex failed: ${messageOf(error)}`);
+    }
+  };
+
+  /** An interactive shell on the gex machine, in its own window. */
+  const openGexShell = async () => {
+    const machine = gexMachineRef;
+    if (!machine || gexPhase !== 'running') return;
+    try {
+      const shell = await machine.shell({ cols: 120, rows: 32, cwd: '/root' });
+      gexShellRef = shell;
+      gexShellRunning = true;
+      void shell.exited
+        .then(({ code, signal }) => {
+          gexShellRunning = false;
+          appendGexLog(
+            `gex shell ended (code ${code}${signal ? `, ${signal}` : ''})`,
+          );
+        })
+        .catch(() => {});
+    } catch (error) {
+      appendGexLog(`gex shell: ${messageOf(error)}`);
     }
   };
 
@@ -1059,7 +1166,90 @@
   </div>
 {/if}
 
-<!-- A little system card over the dock. -->
+{#if gexOpen}
+  <div class="gex-window">
+    <h2>gex</h2>
+    <p class="apps-note">
+      A second machine beside this tab's Linux: gex runs unmodified Linux
+      programs (arm64, x86-64, i386) by translating them to WebAssembly as
+      they load, on a slim Debian root. It boots on its own — no server, the
+      runtime and image come from npm CDNs. One machine per page: starting
+      again needs a reload.
+    </p>
+
+    {#if gexPhase === 'idle'}
+      <button class="gex-start m3-layer" type="button" onclick={() => void bootGex()}>
+        Start gex
+      </button>
+    {/if}
+
+    {#if gexPhase === 'booting'}
+      <p class="gex-status">
+        Booting the gex machine…
+        {#if gexProgress && gexProgress.total > 0}
+          {formatMiB(gexProgress.loaded)} / {formatMiB(gexProgress.total)}
+        {/if}
+      </p>
+    {/if}
+    {#if gexLogs.length}
+      <ul class="gex-log">
+        {#each gexLogs as line (gexLogs.indexOf(line))}
+          <li>{line}</li>
+        {/each}
+      </ul>
+    {/if}
+
+    {#if gexPhase === 'failed' && gexError}
+      <p class="apps-error">{gexError.message}</p>
+      {#if gexError.problems.length}
+        <ul class="error-problems">
+          {#each gexError.problems as problem}
+            <li>{problem}</li>
+          {/each}
+        </ul>
+      {/if}
+      {#if gexError.hint}
+        <p class="error-hint">{gexError.hint}</p>
+      {/if}
+    {/if}
+
+    {#if gexPhase === 'running' && gexMachineRef}
+      <dl class="gex-facts">
+        <dt>Machine</dt>
+        <dd>gex {gexMachineRef.describe().phase} · arch {gexArch ?? '?'} · Debian slim (trixie)</dd>
+        <dt>Network</dt>
+        <dd>
+          {config.net === false || (config.wisp && config.wisp.length === 0)
+            ? 'off (this machine booted without one)'
+            : `Wisp ${config.wisp?.[0] ?? DEFAULT_WISP_SERVERS[0]}`}
+        </dd>
+        <dt>Files</dt>
+        <dd>installs persist in this browser (OPFS store "{GEX_TREE_STORE}")</dd>
+      </dl>
+      {#if gexShellRef}
+        <div class="gex-shell">
+          <GexTerminal
+            pty={gexShellRef.pty!}
+            initial={gexShellRef.initial}
+            running={gexShellRunning}
+            onClose={() => {
+              gexShellRef = null;
+            }}
+          />
+        </div>
+        {#if !gexShellRunning}
+          <button class="gex-start m3-layer" type="button" onclick={() => void openGexShell()}>
+            Open another shell
+          </button>
+        {/if}
+      {:else if gexShellRunning === false && gexPhase === 'running'}
+        <button class="gex-start m3-layer" type="button" onclick={() => void openGexShell()}>
+          Open a shell
+        </button>
+      {/if}
+    {/if}
+  </div>
+{/if}
 {#if systemOpen}
   <div class="system-card">
     <h2>System</h2>
@@ -1128,6 +1318,23 @@
       }}
     >
       <span>Apps</span>
+    </button>
+    <button
+      class="app-entry m3-layer"
+      class:alive={gexPhase === 'running' || gexOpen}
+      type="button"
+      title="gex — a second machine: unmodified Linux programs, translated in the page"
+      aria-expanded={gexOpen}
+      onclick={() => {
+        gexOpen = !gexOpen;
+        if (gexOpen) {
+          appsOpen = false;
+          systemOpen = false;
+          displayOpen = false;
+        }
+      }}
+    >
+      <span>gex</span>
     </button>
     <button
       class="app-entry m3-layer"
@@ -1505,6 +1712,68 @@
       margin: 0 0 0.5rem;
       font-size: 1rem;
     }
+  }
+
+  .gex-window {
+    position: fixed;
+    z-index: 95;
+    bottom: 3rem;
+    left: 50%;
+    width: min(40rem, calc(100vw - 1rem));
+    max-height: min(78dvh, 40rem);
+    overflow-y: auto;
+    translate: -50% 0;
+    padding: 1rem 1.25rem;
+    border-radius: 1rem;
+    background: var(--m3c-surface-container-low);
+    color: var(--m3c-on-surface);
+    box-shadow: 0 1rem 3rem rgb(0 0 0 / 35%);
+    font-size: 0.8125rem;
+
+    h2 {
+      margin: 0 0 0.5rem;
+      font-size: 1rem;
+    }
+  }
+  .gex-start {
+    margin: 0.5rem 0;
+    padding: 0.4rem 1rem;
+    border-radius: 0.75rem;
+    border: 1px solid color-mix(in srgb, var(--m3c-on-surface) 24%, transparent);
+    background: transparent;
+    color: var(--m3c-on-surface);
+    font: inherit;
+    cursor: pointer;
+  }
+  .gex-status {
+    margin: 0.5rem 0;
+  }
+  .gex-log {
+    margin: 0.5rem 0;
+    padding-left: 1.1rem;
+    color: color-mix(in srgb, var(--m3c-on-surface) 72%, transparent);
+    font-family: var(--sc-term-font, monospace);
+    font-size: 0.75rem;
+  }
+  .gex-facts {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: 0.15rem 0.75rem;
+    margin: 0.5rem 0;
+
+    dt {
+      font-weight: 600;
+    }
+    dd {
+      margin: 0;
+      color: color-mix(in srgb, var(--m3c-on-surface) 80%, transparent);
+    }
+  }
+  .gex-shell {
+    margin: 0.5rem 0;
+    height: min(40dvh, 22rem);
+    border-radius: 0.75rem;
+    overflow: hidden;
   }
 
   .apps-note {

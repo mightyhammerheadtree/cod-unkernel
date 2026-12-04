@@ -22,9 +22,14 @@ const sveltePlugin = () => ({
 
 export default defineConfig({
   platform: 'browser',
-  entry: 'src/bootstrap/index.ts',
+  // index.js: the CodeHS page entry (mounted from the sandbox tab).
+  // test.js: the local harness entry (test.html + serve.mjs), which mounts
+  // the same app without CodeHS.
+  entry: ['src/bootstrap/index.ts', 'src/test/index.ts'],
   dts: false,
-  exports: true,
+  // The exports map in package.json is written by hand: "." is the CodeHS
+  // entry (dist/bootstrap/index.js), "./test" the local harness one.
+  exports: false,
   minify: true,
   plugins: [sveltePlugin()],
   loader: {
