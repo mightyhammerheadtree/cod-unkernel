@@ -15,7 +15,7 @@
 //
 // The same catalog is in the machine itself: Cod writes it into the guest
 // at boot (~/.apps/<id>, plus the `help` and `apps` commands in
-// ~/.local/bin), so `apps install bun` at the console does what the Cod
+// ~/.local/bin), so `apps install <id>` at the console does what the Cod
 // tab's Apps window does.
 //
 // Adding an app: an entry in APPS (a file per app in the site's registry,
@@ -69,31 +69,12 @@ export interface CodApp {
   ports?: number[];
 }
 
-/**
- * Bun: the site's runtimes/bun.ts app. Every image has the kw layer's
- * /usr/lib/kw/bin/bun shim, which installs the newest release into
- * ~/.bun/bin (~/.local/bin/bun and bunx symlinked to it) on its first call
- * (about 50 MB from the npm registry; on Alpine it installs libstdc++ with
- * apk first) and runs it -- so there is nothing to install, and the app
- * only starts `bun repl`.
- */
-const BUN: CodApp = {
-  id: 'bun',
-  title: 'Bun',
-  desc: 'The Bun JavaScript runtime: bun repl, bun run file.ts — installed into ~/.local/bin on first use (~50 MB)',
-  glyph: '🥟',
-  colors: ['#4a3b2a', '#14100c'],
-  needsNet: true,
-  installed: '',
-  tools: ['bun', 'bunx'],
-  commands: [
-    `echo 'The first run installs Bun into ~/.local/bin. Try: Bun.version, process.arch, await fetch("https://example.com").then(r => r.status)'`,
-    'bun --version',
-    'bun repl',
-  ],
-};
-
-export const APPS: readonly CodApp[] = [BUN];
+// The catalog ships empty: Bun was here and is not needed (the image's own
+// /usr/lib/kw/bin/bun shim still installs Bun on first call for programs
+// that ask for it, paint-test among them — that is the image's business,
+// not the catalog's). The machinery stays: an entry in APPS is all an app
+// needs, and `apps install <id>` works at the console for whatever lands.
+export const APPS: readonly CodApp[] = [];
 
 export const appById = (id: string): CodApp | undefined =>
   APPS.find((app) => app.id === id);
@@ -201,9 +182,9 @@ export function manifestLine(app: CodApp): string {
 /**
  * paint-test: draws a picture to /dev/fb0 (a gradient with a white box), so
  * the Display window has something to show without a GUI stack. It draws
- * with bun, which the kw shim installs on its first call (the same first
- * run as the Bun app), then over the framebuffer device directly -- no
- * package needed, no window system.
+ * with bun, which the image's kw shim installs on its first call, then
+ * over the framebuffer device directly -- no package needed, no window
+ * system.
  */
 export function paintTestScript(): string {
   return `#!/bin/sh

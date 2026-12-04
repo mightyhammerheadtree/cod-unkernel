@@ -92,7 +92,10 @@ export const DISTRO_SOURCES: ReadonlyArray<{ name: string; url: string }> = [
  */
 export const DEFAULT_WISP_SERVERS: readonly string[] = [
   'wss://wisp.unkernel.dev:6680/',
+  'wss://wisp.unkernel.dev/',
   'wss://wisp.mercurywork.shop/',
+  'wss://anura.pro/',
+  'wss://truffled.lol/wisp/',
 ];
 
 /** localStorage key for { wisp?: string[] | null, net?: boolean, mem?: number, distro?: "alpine" | "none" }. */

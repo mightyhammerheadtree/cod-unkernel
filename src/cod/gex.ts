@@ -138,6 +138,16 @@ interface GexFilesystemLike {
     files: Record<string, string | Uint8Array>,
     options?: { mode?: number },
   ): Promise<unknown>;
+  writeFile(
+    path: string,
+    data: string | Uint8Array,
+    options?: { mode?: number; append?: boolean; exclusive?: boolean },
+  ): Promise<void>;
+  mkdir(
+    path: string,
+    options?: { recursive?: boolean; mode?: number },
+  ): Promise<void>;
+  mount(path: string, provider: unknown): Promise<unknown>;
 }
 
 interface GexModules {
@@ -200,9 +210,27 @@ export function checkGexSupport(): GexSupport {
   };
 }
 
-/** The message a page without isolation gets, and why. */
-const ISOLATION_HINT =
-  'gex runs its kernel in Workers sharing memory, which browsers only allow on a cross-origin isolated page. Serve it with Cross-Origin-Opener-Policy: same-origin and Cross-Origin-Embedder-Policy: require-corp — this repo\'s `node serve.mjs` does both, and its test.html mounts Cod with the gex window — or open the page from a host that can set them. (Inside an iframe, the embedder must also grant the cross-origin-isolated permission policy; opening the page in its own tab avoids that.)';
+/** What stands between the page and isolation, in the page's own words.
+ *  A service worker cannot help here: tested in Chromium, COOP/COEP headers
+ *  a worker injects into a navigation response do not make the document
+ *  isolated — only the real network response does. */
+export type GexBlocker = 'iframe' | 'about-blank' | 'host';
+
+export function gexBlocker(): GexBlocker {
+  const href = globalThis.location?.href ?? '';
+  if (globalThis.top !== globalThis.self) return 'iframe';
+  if (href.startsWith('about:')) return 'about-blank';
+  return 'host';
+}
+
+const ISOLATION_HINT_BY_BLOCKER: Record<GexBlocker, string> = {
+  iframe:
+    'This page is embedded in a frame the host did not mark as cross-origin isolated. Open the page in its own tab (the button below) — a top-level tab from this host is isolated and gex runs there.',
+  'about-blank':
+    'This tab was opened from another site (a window.open of about:blank), so the browser judges it by the opening page\'s policies — and that page does not set the two headers gex needs. No script, service worker or link can change that: isolation comes from the host\'s response headers. Run Cod from a host that sets them — this repo\'s `node serve.mjs` does, and its test.html mounts Cod with the gex window — or from your own static host with Cross-Origin-Opener-Policy: same-origin and Cross-Origin-Embedder-Policy: require-corp.',
+  host:
+    'Serve the page with Cross-Origin-Opener-Policy: same-origin and Cross-Origin-Embedder-Policy: require-corp — this repo\'s `node serve.mjs` does both, and its test.html mounts Cod with the gex window — or from any host that can set them.',
+};
 
 /** Try to bring the same-origin proxy up: register gex-proxy-sw.js beside
  *  the page and wait until the page is controlled by it. Resolves with the
@@ -525,12 +553,13 @@ export async function bootGexMachine(
 
   const support = checkGexSupport();
   if (!support.sharedMemory) {
+    const blocker = gexBlocker();
     const error = new CodGexError(
       'This page is not cross-origin isolated, so gex cannot run',
       [
         'SharedArrayBuffer is unavailable: the page needs COOP: same-origin and COEP: require-corp',
       ],
-      ISOLATION_HINT,
+      ISOLATION_HINT_BY_BLOCKER[blocker],
     );
     setPhase('failed', error);
     throw error;
@@ -649,4 +678,268 @@ export async function bootGexMachine(
   };
   machine = made;
   return made;
+}
+// ---------------------------------------------------------------------------
+// Files from the host device: uploads and a mounted folder.
+//
+// gex's machine has its own filesystem (the Debian tree, plus what programs
+// change). These bring the user's own files into it: a file picked from this
+// device (or dropped on the window) is copied into the machine under
+// /root/uploads, mode 755, ready to run — and a whole folder can be mounted
+// read-only at /mnt/host, so the guest sees the device's files without any
+// copying. The gex runtime's MountProvider is a plain POSIX-ish directory
+// contract; FileSystemDirectoryHandle satisfies it for reads.
+// ---------------------------------------------------------------------------
+
+/** What a picked file is, as far as running it in gex is concerned. gex
+ *  runs Linux programs: ELF for aarch64, x86-64 or i386 (the runtime
+ *  translates all three), and scripts whose interpreter the image has. A
+ *  Windows .exe or a Mach-O is not one: there is no Wine or dyld in there. */
+export type UploadCompat =
+  | {
+      kind: 'elf';
+      arch: 'aarch64' | 'x86-64' | 'i386' | 'other';
+      bits: 32 | 64;
+      /** The machine's translated architecture, as it reports itself. */
+      machineArch: string;
+      runnable: boolean;
+    }
+  | { kind: 'pe'; runnable: false }
+  | { kind: 'macho'; runnable: false }
+  | { kind: 'script'; runnable: boolean }
+  | { kind: 'unknown'; runnable: boolean };
+
+const readU16le = (b: Uint8Array, at: number): number =>
+  (b[at] ?? 0) | ((b[at + 1] ?? 0) << 8);
+
+/** What the bytes are, and whether *this* machine can run them. gex
+ *  translates one architecture per machine (`GEX_ARCH` picks the shim, seed
+ *  and kernel at boot): an x86-64 ELF on an aarch64 machine is a fine
+ *  upload and a dead program. */
+export function detectFormat(
+  bytes: Uint8Array,
+  machineArch = '',
+): UploadCompat {
+  if (bytes.length >= 4) {
+    // ELF: \x7f E L F; class at 4, e_machine at 18.
+    if (
+      bytes[0] === 0x7f &&
+      bytes[1] === 0x45 &&
+      bytes[2] === 0x4c &&
+      bytes[3] === 0x46
+    ) {
+      const bits = bytes[4] === 2 ? 64 : bytes[4] === 1 ? 32 : 0;
+      const machine = readU16le(bytes, 18);
+      const arch =
+        machine === 0xb7
+          ? 'aarch64'
+          : machine === 0x3e
+            ? 'x86-64'
+            : machine === 0x03
+              ? 'i386'
+              : 'other';
+      const known = arch !== 'other' && bits !== 0;
+      const runnable =
+        known &&
+        (machineArch === '' ||
+          arch === machineArch ||
+          (machineArch === 'x86' && arch === 'i386'));
+      return {
+        kind: 'elf',
+        arch,
+        bits: bits === 64 ? 64 : bits === 32 ? 32 : 64,
+        machineArch,
+        runnable,
+      };
+    }
+    // Windows PE: MZ … (e_lfanew at 0x3c would confirm PE\0\0; MZ alone is
+    // already enough to say "not a Linux program").
+    if (bytes[0] === 0x4d && bytes[1] === 0x5a) {
+      return { kind: 'pe', runnable: false };
+    }
+    // Mach-O: the four fat/thin magics, either endianness.
+    const m32 =
+      (bytes[0] ?? 0) |
+      ((bytes[1] ?? 0) << 8) |
+      ((bytes[2] ?? 0) << 16) |
+      ((bytes[3] ?? 0) << 24);
+    if (
+      (m32 >>> 0) === 0xfeedface ||
+      (m32 >>> 0) === 0xfeedfacf ||
+      (m32 >>> 0) === 0xcffaedfe ||
+      (m32 >>> 0) === 0xcefaedfe
+    )
+      return { kind: 'macho', runnable: false };
+  }
+  if (bytes.length >= 2 && bytes[0] === 0x23 && bytes[1] === 0x21)
+    return { kind: 'script', runnable: true };
+  return { kind: 'unknown', runnable: false };
+}
+
+export const describeCompat = (compat: UploadCompat): string => {
+  switch (compat.kind) {
+    case 'elf':
+      return compat.runnable
+        ? `Linux ELF ${compat.arch} — runs on this machine`
+        : compat.machineArch === ''
+          ? `Linux ELF ${compat.arch}, ${compat.bits}-bit`
+          : `Linux ELF ${compat.arch} — this machine translates ${compat.machineArch}; gex runs one architecture per machine`;
+    case 'pe':
+      return 'Windows .exe — gex has no Wine, it cannot run';
+    case 'macho':
+      return 'Mach-O (macOS) — cannot run';
+    case 'script':
+      return 'script (runs if its interpreter is in the image)';
+    default:
+      return 'format not recognised — uploaded anyway';
+  }
+};
+
+/** The guest directory uploads land in. */
+export const GEX_UPLOAD_DIR = '/root/uploads';
+
+const safeName = (name: string): string =>
+  name.replace(/[^\w.-]+/g, '_').replace(/^\.+/, '_') || 'file';
+
+export interface UploadedFile {
+  /** The guest path it was written to. */
+  path: string;
+  /** The name it had on the device. */
+  label: string;
+  size: number;
+  compat: UploadCompat;
+}
+
+/** Copy picked files into the machine, mode 755, and say what each is. */
+export async function uploadFiles(
+  machine: GexMachine,
+  files: Array<{ name: string; bytes: Uint8Array }>,
+): Promise<UploadedFile[]> {
+  await machine.fs.mkdir(GEX_UPLOAD_DIR, { recursive: true, mode: 0o755 });
+  const out: UploadedFile[] = [];
+  for (const file of files) {
+    const path = `${GEX_UPLOAD_DIR}/${safeName(file.name)}`;
+    await machine.fs.writeFile(path, file.bytes, { mode: 0o755 });
+    out.push({
+      path,
+      label: file.name,
+      size: file.bytes.length,
+      compat: detectFormat(file.bytes, machine.arch() ?? ''),
+    });
+  }
+  return out;
+}
+
+const mountError = (code: string, message: string): Error =>
+  Object.assign(new Error(message), { code });
+
+/** A read-only MountProvider over a FileSystemDirectoryHandle: the device's
+ *  folder, as the guest sees it at the mount point. Writes are refused —
+ *  the guest may look, not edit the device. */
+export class HostDirectoryMount {
+  constructor(private readonly root: FileSystemDirectoryHandle) {}
+
+  private async walk(
+    path: string,
+  ): Promise<FileSystemDirectoryHandle | FileSystemFileHandle | null> {
+    let current: FileSystemDirectoryHandle = this.root;
+    const segments = path.split('/').filter(Boolean);
+    for (const segment of segments) {
+      if (segment === '.' || segment === '..') continue;
+      if (current) {
+        // No options object: a missing entry rejects, which the catch turns
+        // into "not here" (this TS lib's option types omit `reject`).
+        const child = await (current as FileSystemDirectoryHandle)
+          .getDirectoryHandle(segment)
+          .catch(() => undefined);
+        if (child) {
+          current = child;
+          continue;
+        }
+        const file = await (current as FileSystemDirectoryHandle)
+          .getFileHandle(segment)
+          .catch(() => undefined);
+        if (file) return file;
+        return null;
+      }
+      return null;
+    }
+    return current;
+  }
+
+  async stat(path: string): Promise<{
+    type: 'file' | 'directory' | 'symlink';
+    size: number;
+    mode?: number;
+    mtime: number | Date;
+    ino?: number;
+  }> {
+    const handle = await this.walk(path);
+    if (!handle) throw mountError('ENOENT', path);
+    if ((handle as FileSystemDirectoryHandle).kind === 'directory')
+      return { type: 'directory', size: 0, mtime: 0 };
+    const file = await (handle as FileSystemFileHandle).getFile();
+    return { type: 'file', size: file.size, mtime: file.lastModified };
+  }
+
+  async readdir(path: string): Promise<Array<{ name: string; type: string }>> {
+    const handle = await this.walk(path);
+    if (!handle || (handle as FileSystemDirectoryHandle).kind !== 'directory')
+      throw mountError('ENOTDIR', path);
+    const out: Array<{ name: string; type: string }> = [];
+    for await (const [name, child] of (
+      handle as FileSystemDirectoryHandle
+    ).entries()) {
+      out.push({ name, type: child.kind === 'directory' ? 'directory' : 'file' });
+    }
+    return out;
+  }
+
+  async open(
+    path: string,
+    flags: { read?: boolean; write?: boolean; create?: boolean; truncate?: boolean },
+  ): Promise<unknown> {
+    if (flags.write || flags.create || flags.truncate)
+      throw mountError('EROFS', `${path}: the mounted folder is read-only`);
+    const handle = await this.walk(path);
+    if (!handle || (handle as FileSystemDirectoryHandle).kind === 'directory')
+      throw mountError('ENOENT', path);
+    return handle as FileSystemFileHandle;
+  }
+
+  async read(handle: unknown, offset: number, length: number): Promise<Uint8Array> {
+    const file = await (handle as FileSystemFileHandle).getFile();
+    const buffer = await file.slice(offset, offset + length).arrayBuffer();
+    return new Uint8Array(buffer);
+  }
+
+  async write(): Promise<number> {
+    throw mountError('EROFS', 'the mounted folder is read-only');
+  }
+
+  async close(): Promise<void> {}
+
+  async mkdir(): Promise<void> {
+    throw mountError('EROFS', 'the mounted folder is read-only');
+  }
+
+  async unlink(): Promise<void> {
+    throw mountError('EROFS', 'the mounted folder is read-only');
+  }
+
+  async rename(): Promise<void> {
+    throw mountError('EROFS', 'the mounted folder is read-only');
+  }
+}
+
+/** Where the folder is mounted in the guest. */
+export const GEX_HOST_MOUNT = '/mnt/host';
+
+/** Mount a device folder read-only into the machine. */
+export async function mountHostDirectory(
+  machine: GexMachine,
+  handle: FileSystemDirectoryHandle,
+): Promise<string> {
+  await machine.fs.mount(GEX_HOST_MOUNT, new HostDirectoryMount(handle));
+  return GEX_HOST_MOUNT;
 }
