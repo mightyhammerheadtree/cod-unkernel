@@ -1,0 +1,1 @@
+import{t as e}from"../app-DsOEch-c.js";e(`local`,window,null);

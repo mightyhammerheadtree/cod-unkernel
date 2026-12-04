@@ -357,7 +357,7 @@ export const formatMiB = (bytes: number): string =>
   `${(bytes / 1048576).toFixed(bytes >= 10 * 1048576 ? 1 : 2)} MiB`;
 
 /** A stream download with byte progress; resolves with all the bytes. */
-async function fetchStream(
+export async function fetchStream(
   url: string,
   onBytes: (loaded: number, total: number) => void,
 ): Promise<Uint8Array<ArrayBuffer>> {
@@ -392,7 +392,7 @@ async function fetchStream(
 }
 
 /** hex sha256 of the bytes, or null where crypto.subtle is unavailable. */
-async function sha256Hex(bytes: Uint8Array): Promise<string | null> {
+export async function sha256Hex(bytes: Uint8Array): Promise<string | null> {
   const subtle = globalThis.crypto?.subtle;
   if (!subtle) return null;
   const copy = bytes.slice().buffer as ArrayBuffer;

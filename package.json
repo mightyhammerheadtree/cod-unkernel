@@ -5,7 +5,9 @@
   "description": "cod",
   "license": "UNLICENSED",
   "exports": {
-    ".": "./dist/index.js",
+    ".": "./dist/bootstrap/index.js",
+    "./bootstrap": "./dist/bootstrap/index.js",
+    "./test": "./dist/test/index.js",
     "./package.json": "./package.json"
   },
   "files": [
