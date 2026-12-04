@@ -8,6 +8,7 @@
   import {
     BOOT_STEPS,
     CodBootError,
+    DEFAULT_WISP_SERVERS,
     UNKERNEL_VERSION,
     bootUnkernel,
     formatMiB,
@@ -310,7 +311,14 @@
     appendGexLog(`gex: Debian tree store "${GEX_TREE_STORE}" (installs persist)`);
     try {
       const machine = await bootGexMachine({
-        wisp: config.net === false ? null : config.wisp?.[0] ?? null,
+        // net:false or an empty wisp list: gex programs get no network;
+        // no config at all: the runtime's default server.
+        wisp:
+          config.net === false
+            ? null
+            : config.wisp
+              ? (config.wisp[0] ?? null)
+              : undefined,
         events: {
           onLog: appendGexLog,
           onProgress: (_stage, loaded, total) => {
@@ -1210,7 +1218,11 @@
         <dt>Machine</dt>
         <dd>gex {gexMachineRef.describe().phase} · arch {gexArch ?? '?'} · Debian slim (trixie)</dd>
         <dt>Network</dt>
-        <dd>{config.net === false || !config.wisp?.length ? 'off (no Wisp server configured)' : `Wisp ${config.wisp[0]}`}</dd>
+        <dd>
+          {config.net === false || (config.wisp && config.wisp.length === 0)
+            ? 'off (this machine booted without one)'
+            : `Wisp ${config.wisp?.[0] ?? DEFAULT_WISP_SERVERS[0]}`}
+        </dd>
         <dt>Files</dt>
         <dd>installs persist in this browser (OPFS store "{GEX_TREE_STORE}")</dd>
       </dl>

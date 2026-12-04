@@ -37,16 +37,15 @@
     // eslint-disable-next-line no-control-regex
     text.replace(/[\x00-\x08\x0b-\x1f\x7f]/g, '');
 
+  // One decoder for the life of the terminal: a multibyte character split
+  // across two pty chunks must not turn into replacement characters.
+  const decoder = new TextDecoder();
+
   const onData = (event: Event) => {
     const data = (event as Event & { data?: string | Uint8Array }).data;
     if (data === undefined) return;
-    let text: string;
-    if (typeof data === 'string') text = data;
-    else {
-      const bytes = new Uint8Array(data);
-      const decoder = new TextDecoder();
-      text = decoder.decode(bytes);
-    }
+    const text =
+      typeof data === 'string' ? data : decoder.decode(data, { stream: true });
     const joined = output + strip(text);
     const lines = joined.split('\n');
     output =
