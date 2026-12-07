@@ -1,4 +1,4 @@
-import{n as e,t}from"../app-B6H9nifo.js";var n=`body {
+import{t as e}from"../common-bpB5IRLQ.js";var t=`body {
   grid-template-rows: 1fr auto;
   place-items: center;
   height: 100dvh;
@@ -42,7 +42,7 @@ body > a {
     margin-left: .4em;
   }
 }
-`,r=`<svg
+`,n=`<svg
   xmlns="http://www.w3.org/2000/svg"
   viewBox="0 0 32 16"
   style="color-scheme: light dark; overflow: visible"
@@ -122,8 +122,8 @@ body > a {
 
   <text class="loader-text" x="16" y="10.7"><tspan>Cod</tspan><tspan class="removed-text">eHS</tspan></text>
 </svg>
-`,i=`<svg viewBox="0 0 24 24" width="1em" height="1em" xmlns="http://www.w3.org/2000/svg">
+`,r=`<svg viewBox="0 0 24 24" width="1em" height="1em" xmlns="http://www.w3.org/2000/svg">
   <path stroke="currentColor" fill="none" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"
     d="M12 9 12 2 8.5 5.5M12 2l3.5 3.5M15 12 22 12 18.5 8.5M22 12l-3.5 3.5M9 12 2 12 5.5 8.5M2 12l3.5 3.5M12 15 12 22 15.5 18.5M12 22l-3.5-3.5" />
 </svg>
-`;const a=e=>{let t=new Map;return{start(e,n={}){if(t.has(e))throw Error(`spawn id already running: ${e}`);return new Promise((r,i)=>{t.set(e,{output:``,resolve:r,reject:i,resolveOnOutput:n.resolveOnOutput??(()=>!1),rejectOnOutput:n.rejectOnOutput??(()=>void 0)})})},handleOutput(n,r){let i=r?.id,a=i?t.get(i):void 0;if(!a){e(n,r?.data??r,i);return}let o=String(r?.data??``);a.output+=o,e(n,o,i);let s=a.rejectOnOutput(o);if(s){t.delete(i),a.reject(s);return}a.resolveOnOutput(o)&&(t.delete(i),a.resolve())},handleExit(e){let n=e?.id,r=n?t.get(n):void 0;if(!n||!r)return;t.delete(n);let i=e?.data,a=typeof i==`number`?i:i?.code??i?.exitCode??i?.status,o=typeof i==`number`?null:i?.signal;if(a===0&&!o){r.resolve();return}r.reject(Error(`${n} exited with code ${a??`unknown`} signal ${o??`null`}: ${r.output}`))}}},o=(e,t,n)=>{let r=new WebSocket(`wss://scalinghub.codehs.com/user/${e}/spawn/?watch=true&EIO=3&transport=websocket`),i=!1,a={width:1100,height:800},o,s=new Promise(e=>{o=e}),c=(e,t)=>{if(!i||r.readyState!==WebSocket.OPEN)throw Error(`spawn socket is not open; cannot send ${e}`);r.send(`42${JSON.stringify([e,t])}`)};return t.setInterval(()=>{i&&r.readyState===WebSocket.OPEN&&c(`keepalive`,null)},2e4),r.addEventListener(`message`,e=>{if(typeof e.data==`string`){if(e.data.startsWith(`0`)){r.send(`40`);return}if(e.data===`40`){i=!0,o();return}if(e.data.startsWith(`42`)){let[t,r]=JSON.parse(e.data.slice(2));t===`stdout`?n.onStdout?.(r):t===`stderr`?n.onStderr?.(r):t===`exit`?n.onExit?.(r):t===`transferComplete`&&n.onTransferComplete?.(r);return}e.data===`2`&&r.send(`3`)}}),r.addEventListener(`close`,()=>{i=!1}),{ready:s,spawn(e){c(`spawn`,e)},kill(e){c(`kill`,{id:e})},input(e,t){c(`stdin`,{id:e,data:t})},resize(e,t){a={width:Math.max(1,Math.round(e)),height:Math.max(1,Math.round(t))},c(`resize`,{w:a.width,h:a.height})},transfer(e){c(`transfer`,e)}}},s=(e,t,n=()=>{})=>{let r=n,i=a((e,t,n)=>{r(e,t,n)}),s=[],c=o(e,t,{onStdout:e=>i.handleOutput(`stdout`,e),onStderr:e=>i.handleOutput(`stderr`,e),onExit:e=>i.handleExit(e),onTransferComplete:()=>s.shift()?.()});return{ready:c.ready,setOutputHandler(e){r=e},spawnCommand:(e,t,n={})=>{let r=n.untracked?void 0:i.start(e,n);return c.spawn({cmd:`bash`,args:n.args??[`-lc`,t],id:e,options:{type:n.type??`normal`,env:n.env}}),r},kill(e){c.kill(e)},input(e,t){c.input(e,t)},resize(e,t){c.resize(e,t)},transfer(e){let t=new Promise(e=>{s.push(e)});return c.transfer(e),t}}},c=(Math.random()*1e5).toFixed(0),l=fetch(`https://scalinghub.codehs.com/hub/api/spinup/${c}/config/default`,{credentials:`include`}),u=document.createElement(`style`);u.textContent=e+n,document.head.appendChild(u);const d=document.createElement(`button`);d.innerHTML=r,d.disabled=!0;const f=document.createElement(`a`);f.innerHTML=`Made by <span>${i} Abundance</span>, the makers of <u>0K</u>`,f.href=`https://cdn.jsdelivr.net/gh/abndnce/b0k@main/jsdelivr/index.svg`,f.target=`_blank`,document.body.replaceChildren(d,f),l.then(async()=>{let e=s(c,window);await e.ready,d.disabled=!1,d.onclick=()=>{let n=window.open(`about:blank`,`_blank`);if(!n)throw Error(`failed to open`);t(c,n,e)}});
+`;const i=new URL(`../index.html`,import.meta.url),a=document.createElement(`style`);a.textContent=e+t,document.head.appendChild(a);const o=document.createElement(`button`);o.innerHTML=n,o.disabled=!0;const s=document.createElement(`a`);s.innerHTML=`Powered by <span>${r} 0K</span>`,s.href=`https://github.com/abndnce/0k`,s.target=`_blank`,document.body.replaceChildren(o,s),o.disabled=!1,o.onclick=()=>{if(!window.open(i,`_blank`))throw Error(`failed to open Cod`)};

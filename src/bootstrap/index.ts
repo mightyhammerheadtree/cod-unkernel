@@ -2,16 +2,11 @@ import css1 from '../assets/common.css?inline';
 import css2 from './bootstrap.css?inline';
 import loader from './loader.svg';
 import abundance from './abundance.svg';
-import { mount } from '../cod/app';
-import { createSession } from '../cod/spawn';
 
-const uid = (Math.random() * 100000).toFixed(0);
-const uidSpinup = fetch(
-  `https://scalinghub.codehs.com/hub/api/spinup/${uid}/config/default`,
-  {
-    credentials: 'include',
-  },
-);
+// Cod is a static page on this repository's CDN. Opening it is what gives
+// the browser the one thing a file:// page cannot have: a real HTTPS origin
+// where 0K can install its service worker and open its tunnel.
+const codPage = new URL('../index.html', import.meta.url);
 
 const style = document.createElement('style');
 style.textContent = css1 + css2;
@@ -22,22 +17,14 @@ button.innerHTML = loader;
 button.disabled = true;
 
 const abndnce = document.createElement('a');
-abndnce.innerHTML = `Made by <span>${abundance} Abundance</span>, the makers of <u>0K</u>`;
-abndnce.href =
-  'https://cdn.jsdelivr.net/gh/abndnce/b0k@main/jsdelivr/index.svg';
+abndnce.innerHTML = `Powered by <span>${abundance} 0K</span>`;
+abndnce.href = 'https://github.com/abndnce/0k';
 abndnce.target = '_blank';
 
 document.body.replaceChildren(button, abndnce);
 
-uidSpinup.then(async () => {
-  const session = createSession(uid, window);
-  await session.ready;
-
-  button.disabled = false;
-  button.onclick = () => {
-    const appWindow = window.open('about:blank', '_blank');
-    if (!appWindow) throw new Error('failed to open');
-
-    mount(uid, appWindow, session);
-  };
-});
+button.disabled = false;
+button.onclick = () => {
+  const appWindow = window.open(codPage, '_blank');
+  if (!appWindow) throw new Error('failed to open Cod');
+};

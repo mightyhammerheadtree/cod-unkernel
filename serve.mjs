@@ -1,18 +1,12 @@
-// serve.mjs — the local server for testing Cod in a browser.
+// serve.mjs — the local server for testing Cod (and its 0K instance).
 //
 //   node serve.mjs [port]        (default 8080, or $PORT)
-//   then open  http://localhost:8080/test.html
+//   then open  http://localhost:8080/            (redirects to /dist/)
 //
-// It serves the repo root with the two headers unkernel needs —
-// Cross-Origin-Opener-Policy: same-origin and
-// Cross-Origin-Embedder-Policy: require-corp — so the page is cross-origin
-// isolated and the SharedArrayBuffer workers run.
-//
-// Opening the page in its own tab is the reliable way to see it work. In an
-// iframe, the embedder must also grant the cross-origin-isolated permission
-// policy, or the page is not isolated.
-//
-// Build first (pnpm run build): the page loads dist/test.js.
+// Build first (pnpm run build). The real app is /dist/index.html: 0K must be
+// served from the same origin and path as its service worker, so the page
+// cannot be a file:// document. This server is deliberately plain HTTP with
+// no COOP/COEP headers — 0K does not need cross-origin isolation.
 
 import { createServer } from 'node:http';
 import { readFile, stat } from 'node:fs/promises';
@@ -33,20 +27,14 @@ const TYPES = {
   '.webp': 'image/webp',
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
-  '.erofs': 'application/octet-stream',
-  '.zst': 'application/zstd',
   '.map': 'application/json',
 };
 
-const send = (res, status, type, body, extra = {}) => {
+const send = (res, status, type, body) => {
   res.writeHead(status, {
     'Content-Type': type,
     'Content-Length': Buffer.byteLength(body),
-    // Isolation: without these two the page has no SharedArrayBuffer.
-    'Cross-Origin-Opener-Policy': 'same-origin',
-    'Cross-Origin-Embedder-Policy': 'require-corp',
     'Cache-Control': 'no-cache',
-    ...extra,
   });
   res.end(body);
 };
@@ -63,6 +51,17 @@ const server = createServer(async (req, res) => {
     }
     let info = await stat(file).catch(() => null);
     if (info?.isDirectory()) {
+      if (!pathname.endsWith('/')) {
+        res.writeHead(301, { Location: `${pathname}/` });
+        res.end();
+        return;
+      }
+      const index = join(file, 'index.html');
+      info = await stat(index).catch(() => null);
+      if (info?.isFile()) {
+        send(res, 200, TYPES['.html'], await readFile(index));
+        return;
+      }
       send(res, 404, 'text/plain', 'not found\n');
       return;
     }
@@ -70,12 +69,11 @@ const server = createServer(async (req, res) => {
       send(res, 404, 'text/plain', `not found: ${pathname}\n`);
       return;
     }
-    const body = await readFile(file);
     send(
       res,
       200,
       TYPES[extname(file)] ?? 'application/octet-stream',
-      body,
+      await readFile(file),
     );
   } catch (error) {
     send(res, 500, 'text/plain', `server error: ${error}\n`);
@@ -83,8 +81,5 @@ const server = createServer(async (req, res) => {
 });
 
 server.listen(port, '0.0.0.0', () => {
-  console.log(
-    `Cod test server on http://localhost:${port}/test.html ` +
-      `(COOP: same-origin, COEP: require-corp)`,
-  );
+  console.log(`Cod test server on http://localhost:${port}/`);
 });
