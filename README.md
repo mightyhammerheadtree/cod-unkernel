@@ -1,15 +1,14 @@
 # Cod
 
-Cod boots a Linux machine directly in the browser tab: [unkernel](https://unkernel.dev),
-a real Linux kernel compiled to WebAssembly, with an Alpine userland — and a
-real web browser running on the guest's own framebuffer. No server, no
-container, nothing installed: the kernel, the SDK and the distro image are
-fetched at runtime from npm CDNs and verified by sha256, so Cod works even
-when unkernel.dev itself is unreachable.
+Cod boots a web browser in a tab. It is a static page that starts
+[0K](https://github.com/abndnce/0k), a real web proxy, with a boot screen
+instead of a Linux kernel. No server of ours, no container, no WebAssembly
+Linux, no SharedArrayBuffer, no Wisp.
 
-This replaces Cod's old container mode (Firefox / Prism Launcher / opencode
-provisioned in a CodeHS container); that mode lives on in this repository's
-git history.
+The premise is the same as before: a `file://` page cannot install a service
+worker or behave like a normal web app, but a hosted page can. Cod is that
+hosted page — served from this repository through jsDelivr — and 0K is the
+browser that runs inside it.
 
 ## How to use Cod
 
@@ -18,7 +17,7 @@ Cod is one ESM module, served from this repository through jsDelivr (the
 
 ```js
 await import(
-  'https://cdn.jsdelivr.net/gh/mightyhammerheadtree/cod-unkernel@626813674c77574d6d52ef0dcb0fc30db798c1f9/dist/bootstrap/index.js'
+  'https://cdn.jsdelivr.net/gh/mightyhammerheadtree/cod-unkernel@a1969d07cfe81d76e53a768ffc8653fea66721e4/dist/bootstrap/index.js'
 )
 ```
 
@@ -27,143 +26,117 @@ await import(
 3. Press Run
 4. Press Cod
 
-The machine boots in the new tab: a checklist like unkernel.dev's boot
-screen, then the Terminal window opens on the machine's console. The dock
-also carries **Apps** (the browser is there) and **Display**.
+A new tab opens on the hosted Cod page. Cod shows its boot screen, starts
+0K, and then 0K is the browser: enter a URL in the bar at the bottom, use
+Settings for the tunnel and local sites, and browse.
 
-To pin a different build, swap the commit hash: any commit on this
-repository serves its committed `dist/` bundle the same way
-(`https://cdn.jsdelivr.net/gh/mightyhammerheadtree/cod-unkernel@<commit>/dist/bootstrap/index.js`;
-the entry is `dist/bootstrap/index.js`, which pulls in the shared
-`dist/app-*.js` chunk).
+To pin a different build, swap the commit hash for any commit on this
+repository (`dist/` is committed, so
+`https://cdn.jsdelivr.net/gh/mightyhammerheadtree/cod-unkernel@<commit>/dist/bootstrap/index.js`
+works). The entry is `dist/bootstrap/index.js`; it opens
+`dist/index.html` next to it.
 
-## The machine
+## What is actually running
 
-- **Alpine Linux 3.24** (aarch64, musl), running unkernel (Linux 7.x as a
-  WebAssembly module with JSPI). Boot takes well under a second once the
-  ~16 MiB of assets are cached by the CDN.
-- **Networking** through Wisp proxies (TCP+UDP over one WebSocket):
-  `wss://wisp.unkernel.dev:6680/`, `wss://wisp.unkernel.dev/`,
-  `wss://wisp.mercurywork.shop/`, `wss://anura.pro/` and
-  `wss://truffled.lol/wisp/` are all raced, and whichever completes the
-  handshake first carries the traffic. `curl`, `wget`, `apk`, the browser in
-  the guest, … all work through it.
-- **Shell**: the Terminal window's console tab *is* the machine's console;
-  **+** opens more shell tabs; the Tasks tab shows the boot log and SDK
-  messages. `cod-help` lists the machine's commands; `poweroff` shuts the
-  machine down; **Power on** boots it again.
-- **Browser**: the **Apps** window installs and starts NetSurf, a real web
-  browser, on the machine's own framebuffer — no X11, Wayland or GPU stack.
-  `apps install browser` then `apps run browser` (or just `apps run browser`)
-  does the same from the console. The first run installs Alpine's
-  `netsurf-framebuffer` package (about 7 MiB) through the network; after
-  that it starts instantly.
-- **Display**: when a program holds `/dev/fb0` open, a Display window shows
-  what the guest paints (the browser does this as soon as it starts; try
-  `paint-test` in the shell to see it without one). Its keyboard and mouse
-  go to the guest while it has focus; the mouse moves, clicks and wheel are
-  mapped to evdev. The Browser window is sized 1024×768.
-- **Sound**: ALSA (`hw:0,0`) and OSS (`/dev/dsp`) output starts on your first
-  click or keypress, per browser autoplay rules.
-- **Persistence**: the guest mounts the distro read-only and keeps its
-  changes on a data disk saved in this browser (IndexedDB). They survive
-  reloads; the machine boots back into them with Power on.
+0K is not a serverless way around the same-origin policy. Its pieces are:
 
-## Apps
+- **Scramjet** rewrites and sandboxes pages inside the browser, with a
+  service worker intercepting requests under the page's own path.
+- **libcurl.js** gives the proxy HTTPS/TLS, HTTP/2 and WebSockets inside
+  WebAssembly. TLS ends in the browser, not on the tunnel server.
+- **Pulsar** is the transport: WebRTC data channels to a tunnel server.
+  It is not Wisp. A direct tunnel is an IP address (default
+  `216.250.119.217`, Abundance's public server); a four-character code uses
+  Nostr discovery. Set it under **Settings → Pulsar tunnel**.
+- **Local sites**: a `.0k` host is served from the browser's Cache API, so
+  it works with no network at all. GitHub Pages hosts can be rerouted to a
+  CDN in Settings.
 
-The **Apps** window in the dock lists the catalog. An app is scripts and
-packages written into the machine under `~/.apps/<id>` (unkernel.dev's
-launcher model, scoped to Cod): opening one runs its `run.sh` in a Terminal
-tab, `apps` and `apps install <id>` do the same at the console, and
-`cod-help` lists everything. The machinery stays for whatever lands here
-next.
+0K does not use Wisp or Ultraviolet. It *does* use Scramjet for rewriting;
+the transport under it is Pulsar, not Scramjet's usual Wisp-based setup.
 
-## Local harness
+### The tunnel is the one external dependency
+
+Browsing arbitrary websites needs a reachable Pulsar tunnel. The public
+default is community infrastructure, not a service this repository
+operates. You can run your own:
 
 ```sh
-pnpm install
-pnpm run build
-node serve.mjs        # http://localhost:8080, COOP + COEP set
+npx @abndnce/pulsar-server
 ```
 
-Then open `http://localhost:8080/test.html` **in its own tab**. It mounts
-the same app the CodeHS tab gets (minus CodeHS: no spinup, no session).
-`serve.mjs` sets the Cross-Origin-Opener-Policy and
-Cross-Origin-Embedder-Policy headers unkernel needs for its SharedArrayBuffer
-workers; an iframe needs the embedder to grant the cross-origin-isolated
-permission policy too.
+Then put its address in Settings. If you open a tunnel to the public
+internet, take the same precautions you would for any proxy or Tor exit.
+
+## Why a hosted page at all?
+
+A `file://` document has an opaque origin: it cannot register a service
+worker, and much of the web platform treats it as untrusted. Cod's page is
+served over HTTPS from jsDelivr. 0K and its service worker live under the
+same path (`dist/0k/`), so the worker controls the browser frame and its
+rewritten pages. This is the same deployment model as 0K's own
+`cdn.jsdelivr.net` launcher — just packaged as Cod booting 0K.
+
+There are deliberately **no COOP/COEP headers**, no SharedArrayBuffer
+requirement, and no cross-origin-isolation dance. A normal static server is
+enough.
+
+## Local development
+
+```sh
+corepack pnpm install
+corepack pnpm run build
+node serve.mjs            # http://localhost:8080/
+```
+
+`serve.mjs` is a plain static server. Open `http://localhost:8080/` in its
+own tab; it redirects to `/dist/index.html`, which is the real app.
+
+The pieces of `pnpm run build`:
+
+- `tsdown` builds `dist/cod/index.js` (the boot page), `dist/bootstrap/index.js`
+  (the CodeHS launcher), and `dist/test/index.js` (the local redirect).
+- `node scripts/build-0k.mjs` installs the vendored 0K workspace if needed
+  and builds it into `dist/0k/` with its assets colocated: Scramjet, the
+  Scramjet controller, libcurl.wasm, and `sw.js`.
+- `node scripts/finalize-dist.mjs` copies the static Cod page to
+  `dist/index.html`.
+
+`pnpm run check` (svelte-check + tsc) and `pnpm run build` must pass.
+
+## Repository layout
+
+- `src/bootstrap/index.ts` — the CodeHS entry. It opens the hosted Cod page
+  next to the bundle; this is the website-instead-of-a-file step.
+- `src/cod/` — the Cod boot screen and its page. It frames `./0k/index.html`
+  and shows 0K's real boot progress over `postMessage`.
+- `zero-k/` — vendored 0K source (see `zero-k/VENDOR.md` for the pinned
+  commit and local changes), including its service worker and Pulsar
+  transport.
+- `serve.mjs`, `test.html`, `src/test/index.ts` — local harness.
+- `dist/` — committed build output, so jsDelivr can serve it. It contains
+  the Cod page and the complete 0K instance.
+- `ARCHITECTURE.md` — the study behind the reframe and the plan for a
+  smaller, Cod-native proxy.
 
 ## Browser requirements
 
-- WebAssembly with JSPI (stack switching): Chrome/Edge 137+, Firefox 153+,
-  Safari 27+. Where those are missing, Cod's boot screen says exactly what is
-  lacking.
-- Cross-origin isolation for worker mode and shared memory. The CodeHS page
-  gets it from its host; the local harness gets it from `serve.mjs`.
+A modern browser with service workers, WebAssembly, and WebRTC. There is no
+JSPI requirement and no shared-memory requirement. 0K's UI is tuned for
+Chromium; it will warn once in other browsers.
 
-## Why it works when unkernel.dev is blocked
+## Status and limits
 
-Nothing Cod needs comes from unkernel.dev's web infrastructure:
+- The 0K pipeline is verified end to end with local `.0k` sites: Cod boots,
+  0K reports ready, its service worker is active, and Scramjet renders a
+  proxied page with the network disabled.
+- The public Pulsar server cannot be reached from this development
+  sandbox: WebRTC stays at `iceConnectionState: "checking"` because outbound
+  UDP is blocked here. That is an environment limit, not a Cod setting. In a
+  normal browser network, 0K's direct tunnel connects; if it does not, the
+  URL bar returns a 502 explaining that the tunnel is disconnected.
+- GitHub Pages rerouting and the public tunnel depend on external services.
 
-- the SDK and the kernel wasm come from npm CDNs (jsDelivr, its Fastly/Gcore
-  mirrors, unpkg),
-- the Alpine image comes from an npm mirror and from a copy pinned in this
-  repository (`distros/alpine.erofs`, sha256-checked whatever answers),
-- networking falls back to Mercury Workshop's public Wisp server (and the
-  others above) when unkernel's own is unreachable.
-
-## Configuration (optional)
-
-JSON in the CodeHS tab's `localStorage` under the key `cod-unkernel`:
-
-```json
-{
-  "wisp": ["wss://wisp.mercurywork.shop/"],
-  "net": true,
-  "mem": 512,
-  "distro": "alpine"
-}
-```
-
-- `wisp` — Wisp server URLs to race (default: unkernel's two, Mercury
-  Workshop's, `anura.pro`, `truffled.lol/wisp/`).
-- `net` — `false` gives the guest no network device at all. Apps that need
-  to install packages (the browser) say so.
-- `mem` — kernel memory in MiB (default: automatic — 512 on phones, 2048
-  elsewhere, with fallbacks).
-- `distro` — `"none"` boots the kernel's built-in busybox shell instead of
-  Alpine (no image download).
-
-## How it is built
-
-- `src/bootstrap/index.ts` — the CodeHS page entry: the spinup button, then
-  `mount()` into a new `about:blank` tab.
-- `src/test/index.ts` — the local harness entry (`test.html`): the same
-  `mount()`, without CodeHS.
-- `src/cod/unkernel.ts` — the boot engine: SDK loading with CDN fallbacks,
-  support checks, kernel download/compile, the sha256-verified Alpine image
-  served through a Blob-backed read-only block device, the IndexedDB data
-  disk, Wisp networking, `createKernel`, and the boot checklist events.
-- `src/cod/apps.ts` — the app catalog and its launcher (unkernel.dev's
-  model, scoped to Cod): the scripts written into `~/.apps/<id>` and the
-  terminal-backed install/run.
-- `src/cod/App.svelte` — the UI: boot screen, Terminal windows (console and
-  shells), the display window with evdev input, the Apps window, the system
-  card, the dock.
-- `src/cod/terminal.ts`, `AnsiText.svelte` — the ANSI terminal model and
-  renderer.
-- `serve.mjs`, `test.html` — the local harness: the COOP/COEP static server
-  and the page.
-- `distros/` — the vendored distro images (see `distros/README.md`).
-
-`pnpm run check` (svelte-check + tsc) and `pnpm run build` (tsdown) must
-pass; the boot engine is additionally verified end to end against the pinned
-SDK under a JSPI-capable runtime. The build writes
-`dist/bootstrap/index.js` (the CodeHS entry), `dist/test/index.js` (the
-harness entry) and their shared `dist/app-*.js` chunk; the bundle is
-committed (force-added past the `dist` ignore rule) so jsDelivr can serve
-it — update the pinned hash above whenever `dist/` changes.
-
-The published npm flow (`npm i gadidae`) exists too, but this repository's
-CDN is the supported way to run Cod: the bundle here is built from this
-branch and pinned by commit.
+The previous Linux/unkernel implementation is in git history. It was
+removed because it depended on SharedArrayBuffer and Wisp, neither of which
+is needed for a browser-based proxy.

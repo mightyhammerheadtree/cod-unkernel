@@ -2,7 +2,7 @@
   "name": "gadidae",
   "type": "module",
   "version": "0.2.0",
-  "description": "cod",
+  "description": "Cod boots 0K, a static web proxy, in a hosted browser tab.",
   "license": "UNLICENSED",
   "exports": {
     ".": "./dist/bootstrap/index.js",
@@ -14,11 +14,13 @@
     "dist"
   ],
   "scripts": {
-    "build": "tsdown",
+    "build": "tsdown && node scripts/build-0k.mjs && node scripts/finalize-dist.mjs",
     "dev": "tsdown --watch",
     "check": "svelte-check --tsconfig ./tsconfig.json && tsc --noEmit",
     "bump": "bumpp",
-    "prepublishOnly": "pnpm run build"
+    "prepublishOnly": "pnpm run build",
+    "build:cod": "tsdown && node scripts/finalize-dist.mjs",
+    "build:0k": "node scripts/build-0k.mjs"
   },
   "devDependencies": {
     "@tsdown/css": "^0.22.0",

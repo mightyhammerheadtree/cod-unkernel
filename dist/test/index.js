@@ -1,1 +1,1 @@
-import{t as e}from"../app-B6H9nifo.js";e(`local`,window,null);
+location.replace(new URL(`./dist/index.html`,location.href));

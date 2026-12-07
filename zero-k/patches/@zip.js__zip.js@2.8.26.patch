@@ -1,0 +1,23 @@
+diff --git a/package.json b/package.json
+index f01de32914e42dde32c200653d828c13f0272a1a..0c52d94f9b2ee107813705295ac685b1d352ba3c 100644
+--- a/package.json
++++ b/package.json
+@@ -143,6 +143,18 @@
+         "types": "./index.d.ts",
+         "default": "./lib/zip-native.js"
+       }
++    },
++    "./lib/core/io.js": {
++      "import": {
++        "types": "./index.d.ts",
++        "default": "./lib/core/io.js"
++      }
++    },
++    "./lib/core/zip-reader.js": {
++      "import": {
++        "types": "./index.d.ts",
++        "default": "./lib/core/zip-reader.js"
++      }
+     }
+   },
+   "repository": {
