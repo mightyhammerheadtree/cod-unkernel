@@ -17,8 +17,10 @@ at runtime.
 - Build output uses local copies of Scramjet, its controller, and libcurl.wasm
   (`ZERO_K_CDN=local`), so the instance is self-contained. 0K's own public
   builds use `ZERO_K_CDN=jsdelivr`; both are supported upstream.
-- `index.html` uses the HTML output (`ZERO_K_INDEX_FORMAT=html`) rather than
-  the SVG launcher used by 0K's CDN demo.
+- The build uses the SVG launcher (`ZERO_K_INDEX_FORMAT=svg`), matching 0K's
+  own jsDelivr distribution. Cod frames `dist/0k/index.svg`; the plain HTML
+  output is not used on jsDelivr because jsDelivr serves GitHub HTML as
+  `text/plain`.
 
 ## Updating
 

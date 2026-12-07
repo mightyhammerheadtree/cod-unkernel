@@ -34,7 +34,7 @@
     revealed = false;
     status = 'Restarting 0K';
     lines.splice(0, lines.length, { text: 'Restarting 0K', state: 'pending' });
-    if (frame) frame.src = './0k/index.html';
+    if (frame) frame.src = './0k/index.svg';
   };
 
   onMount(() => {
@@ -77,7 +77,7 @@
 <iframe
   bind:this={frame}
   class="cod-frame"
-  src="./0k/index.html"
+  src="./0k/index.svg"
   title="0K web browser"
   allow="clipboard-read; clipboard-write; fullscreen"
 ></iframe>
@@ -110,7 +110,7 @@
       <p class="cod-error">{failed}</p>
       <div class="cod-actions">
         <button type="button" onclick={retry}>Restart 0K</button>
-        <a href="./0k/index.html" target="_blank" rel="noreferrer">Open 0K directly</a>
+        <a href="./0k/index.svg" target="_blank" rel="noreferrer">Open 0K directly</a>
       </div>
     {/if}
   </div>
@@ -118,5 +118,5 @@
 
 <div class="cod-badge" class:visible={revealed}>
   <span>Cod · {ready ? '0K running' : status}</span>
-  <a href="./0k/index.html" target="_blank" rel="noreferrer">0K</a>
+  <a href="./0k/index.svg" target="_blank" rel="noreferrer">0K</a>
 </div>

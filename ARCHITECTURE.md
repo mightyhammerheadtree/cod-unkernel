@@ -143,8 +143,10 @@ browser, a socket transport underneath.
    operational and abuse-handling commitment.
 6. **The hosted origin is part of the design.** The page, service worker,
    and rewritten frames must share an origin/scope. That is why Cod
-   opens `dist/index.html` from the same jsDelivr path instead of trying
-   to register a worker from `about:blank` or `file://`.
+   opens `dist/index.svg` from the same jsDelivr path instead of trying
+   to register a worker from `about:blank` or `file://`. The SVG wrapper
+   matters: jsDelivr serves GitHub `.html` as `text/plain`, so an HTML
+   launcher would show its source.
 
 ## 4. Proposed Cod-native architecture
 
@@ -168,7 +170,8 @@ set of explicit layers rather than a black box.
 
 ### Shell
 
-- `index.html` on this repo's CDN, commit-pinned, exactly as now.
+- `index.svg` on this repo's CDN, commit-pinned, exactly as now. Plain
+  HTML is also emitted for ordinary static hosts.
 - A service worker for the app shell so Cod itself can load offline and
   behave like an installed app, separate from the proxy engine's worker.
 - No COOP/COEP, no SAB, no JSPI.

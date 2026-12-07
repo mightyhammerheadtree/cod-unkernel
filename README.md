@@ -17,7 +17,7 @@ Cod is one ESM module, served from this repository through jsDelivr (the
 
 ```js
 await import(
-  'https://cdn.jsdelivr.net/gh/mightyhammerheadtree/cod-unkernel@a1969d07cfe81d76e53a768ffc8653fea66721e4/dist/bootstrap/index.js'
+  'https://cdn.jsdelivr.net/gh/mightyhammerheadtree/cod-unkernel@0373aad3fffef6f005fc6badaae422c96885896a/dist/bootstrap/index.js'
 )
 ```
 
@@ -26,15 +26,17 @@ await import(
 3. Press Run
 4. Press Cod
 
-A new tab opens on the hosted Cod page. Cod shows its boot screen, starts
-0K, and then 0K is the browser: enter a URL in the bar at the bottom, use
+A new tab opens on the hosted Cod SVG launcher. Cod shows its boot screen,
+starts 0K, and then 0K is the browser: enter a URL in the bar at the bottom, use
 Settings for the tunnel and local sites, and browse.
 
 To pin a different build, swap the commit hash for any commit on this
 repository (`dist/` is committed, so
 `https://cdn.jsdelivr.net/gh/mightyhammerheadtree/cod-unkernel@<commit>/dist/bootstrap/index.js`
 works). The entry is `dist/bootstrap/index.js`; it opens
-`dist/index.html` next to it.
+`dist/index.svg` next to it. SVG is the launcher because jsDelivr serves
+GitHub `.html` files as `text/plain`; an SVG document is the same trick
+0K's own jsDelivr launcher uses.
 
 ## What is actually running
 
@@ -74,7 +76,8 @@ A `file://` document has an opaque origin: it cannot register a service
 worker, and much of the web platform treats it as untrusted. Cod's page is
 served over HTTPS from jsDelivr. 0K and its service worker live under the
 same path (`dist/0k/`), so the worker controls the browser frame and its
-rewritten pages. This is the same deployment model as 0K's own
+rewritten pages. The launcher is an SVG because jsDelivr serves `.html`
+as `text/plain`; this is the same deployment model as 0K's own
 `cdn.jsdelivr.net` launcher — just packaged as Cod booting 0K.
 
 There are deliberately **no COOP/COEP headers**, no SharedArrayBuffer
@@ -90,17 +93,18 @@ node serve.mjs            # http://localhost:8080/
 ```
 
 `serve.mjs` is a plain static server. Open `http://localhost:8080/` in its
-own tab; it redirects to `/dist/index.html`, which is the real app.
+own tab; it redirects to `/dist/index.svg`, which is the real app. A plain
+HTML version is also built at `/dist/index.html` for normal static hosts.
 
 The pieces of `pnpm run build`:
 
-- `tsdown` builds `dist/cod/index.js` (the boot page), `dist/bootstrap/index.js`
+- `tsdown` builds `dist/index.js` (the boot page), `dist/bootstrap/index.js`
   (the CodeHS launcher), and `dist/test/index.js` (the local redirect).
 - `node scripts/build-0k.mjs` installs the vendored 0K workspace if needed
   and builds it into `dist/0k/` with its assets colocated: Scramjet, the
   Scramjet controller, libcurl.wasm, and `sw.js`.
 - `node scripts/finalize-dist.mjs` copies the static Cod page to
-  `dist/index.html`.
+  `dist/index.html` and wraps it in `dist/index.svg` for jsDelivr.
 
 `pnpm run check` (svelte-check + tsc) and `pnpm run build` must pass.
 
@@ -108,7 +112,7 @@ The pieces of `pnpm run build`:
 
 - `src/bootstrap/index.ts` — the CodeHS entry. It opens the hosted Cod page
   next to the bundle; this is the website-instead-of-a-file step.
-- `src/cod/` — the Cod boot screen and its page. It frames `./0k/index.html`
+- `src/cod/` — the Cod boot screen and its page. It frames `./0k/index.svg`
   and shows 0K's real boot progress over `postMessage`.
 - `zero-k/` — vendored 0K source (see `zero-k/VENDOR.md` for the pinned
   commit and local changes), including its service worker and Pulsar

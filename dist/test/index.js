@@ -1,1 +1,1 @@
-location.replace(new URL(`./dist/index.html`,location.href));
+location.replace(new URL(`./dist/index.svg`,location.href));
