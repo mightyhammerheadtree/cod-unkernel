@@ -20,12 +20,8 @@ const sveltePlugin = () => ({
   },
 });
 
-export default defineConfig({
+const shared = {
   platform: 'browser',
-  // index: the hosted Cod page (dist/index.html boots it).
-  // bootstrap: the CodeHS sandbox entry, which opens that page.
-  // test: the local harness redirect to /dist/index.html.
-  entry: ['src/cod/index.ts', 'src/bootstrap/index.ts', 'src/test/index.ts'],
   dts: false,
   // The exports map in package.json is written by hand.
   exports: false,
@@ -35,4 +31,22 @@ export default defineConfig({
     '.svg': 'text',
     '.webp': 'dataurl',
   },
-});
+} as const;
+
+export default defineConfig([
+  {
+    ...shared,
+    // Cod's page is an SVG on jsDelivr (jsDelivr serves GitHub .html as
+    // text/plain). Its bundle is loaded as a classic script, so it must be
+    // a single self-contained file with no import/export syntax.
+    entry: ['src/cod/index.ts'],
+    outputOptions: { codeSplitting: false },
+  },
+  {
+    ...shared,
+    // bootstrap: the CodeHS sandbox entry, which opens the Cod page.
+    // test: the local harness redirect to that page.
+    entry: ['src/bootstrap/index.ts', 'src/test/index.ts'],
+    clean: false,
+  },
+]);
