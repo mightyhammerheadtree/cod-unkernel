@@ -1,18 +1,16 @@
-// serve.mjs — the local server for testing Cod (and gex) in a browser.
+// serve.mjs — the local server for testing Cod in a browser.
 //
 //   node serve.mjs [port]        (default 8080, or $PORT)
 //   then open  http://localhost:8080/test.html
 //
-// It serves the repo root with the two headers gex needs —
+// It serves the repo root with the two headers unkernel needs —
 // Cross-Origin-Opener-Policy: same-origin and
 // Cross-Origin-Embedder-Policy: require-corp — so the page is cross-origin
-// isolated and the SharedArrayBuffer Workers gex's kernel runs in are
-// allowed. gex-proxy-sw.js must be served from here too: it is the
-// same-origin home the page imports @gexemu/runtime through.
+// isolated and the SharedArrayBuffer workers run.
 //
 // Opening the page in its own tab is the reliable way to see it work. In an
 // iframe, the embedder must also grant the cross-origin-isolated permission
-// policy, or the page is not isolated and gex says so.
+// policy, or the page is not isolated.
 //
 // Build first (pnpm run build): the page loads dist/test.js.
 

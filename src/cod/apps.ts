@@ -69,12 +69,28 @@ export interface CodApp {
   ports?: number[];
 }
 
-// The catalog ships empty: Bun was here and is not needed (the image's own
-// /usr/lib/kw/bin/bun shim still installs Bun on first call for programs
-// that ask for it, paint-test among them — that is the image's business,
-// not the catalog's). The machinery stays: an entry in APPS is all an app
-// needs, and `apps install <id>` works at the console for whatever lands.
-export const APPS: readonly CodApp[] = [];
+// The catalog: one app, the browser. NetSurf's framebuffer frontend draws
+// straight to /dev/fb0, which the Cod tab's Display window shows — a real
+// graphical browser with no window system in the guest. (Chromium, Firefox
+// and Ladybird all need the site's Wayland compositor and a Debian machine;
+// this kernel's config has no GUI stack for them, and NetSurf is the
+// smallest browser that runs on the framebuffer alone. Bun was here and is
+// not needed — the image's own /usr/lib/kw/bin/bun shim still installs it on
+// first call for programs that ask, paint-test among them.)
+const BROWSER: CodApp = {
+  id: 'browser',
+  title: 'Browser',
+  desc: 'NetSurf web browser on the Display window (framebuffer)',
+  glyph: '🌐',
+  colors: ['#3b82f6', '#172554'],
+  needsNet: true,
+  packages: ['netsurf-framebuffer'],
+  community: true,
+  installed: 'command -v netsurf-fb',
+  commands: ['netsurf-fb'],
+};
+
+export const APPS: readonly CodApp[] = [BROWSER];
 
 export const appById = (id: string): CodApp | undefined =>
   APPS.find((app) => app.id === id);
@@ -248,6 +264,7 @@ ${tools.join('\n')}
 
 Display
   paint-test             draw a picture to /dev/fb0 (the Display window shows it)
+  apps run browser       NetSurf web browser on the Display window (framebuffer)
 
 Machine
   poweroff               shut the machine down (Cod's tab offers Power on)
