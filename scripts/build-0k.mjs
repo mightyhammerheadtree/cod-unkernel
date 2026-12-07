@@ -2,8 +2,6 @@
 // dist/index.html frames dist/0k/index.html; both are served from this
 // repository's CDN, so 0K's service worker is same-origin with its page.
 import { spawnSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
-import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const dir = fileURLToPath(new URL('../zero-k/', import.meta.url));
@@ -21,7 +19,7 @@ const run = (args) => {
   if (result.status !== 0) process.exit(result.status ?? 1);
 };
 
-if (!existsSync(join(dir, 'node_modules'))) {
-  run(['install', '--frozen-lockfile']);
-}
+// Fast when the lockfile is already satisfied, and keeps the vendored
+// workspace honest when it is not.
+run(['install', '--frozen-lockfile']);
 run(['run', 'build']);
