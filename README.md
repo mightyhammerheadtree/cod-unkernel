@@ -18,7 +18,7 @@ Cod is one ESM module, served from this repository through jsDelivr (the
 
 ```js
 await import(
-  'https://cdn.jsdelivr.net/gh/mightyhammerheadtree/cod-unkernel@5f2e6767ebae44b2d5efee4bdbcf32cb07dca771/dist/bootstrap/index.js'
+  'https://cdn.jsdelivr.net/gh/mightyhammerheadtree/cod-unkernel@626813674c77574d6d52ef0dcb0fc30db798c1f9/dist/bootstrap/index.js'
 )
 ```
 
