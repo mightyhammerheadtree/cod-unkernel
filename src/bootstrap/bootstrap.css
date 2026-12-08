@@ -39,3 +39,13 @@ body > a {
     margin-left: 0.4em;
   }
 }
+
+.cod-bootstrap-status {
+  position: fixed;
+  right: 1rem;
+  bottom: 1rem;
+  left: 1rem;
+  color: #81b69f;
+  font: 0.75rem/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  text-align: center;
+}

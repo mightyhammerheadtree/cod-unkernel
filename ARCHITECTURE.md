@@ -1,5 +1,16 @@
 # Cod architecture study: from a Linux tab to a bootable web proxy
 
+> **Direct-button implementation update:** The CodeHS bootstrap now mounts a
+> bundled Pulsar/libcurl client into a written blank tab and restores the
+> scalinghub spawn/transfer mechanism. Chromium probes reject service-worker
+> registration there (`InvalidStateError`), including absolute same-origin
+> scripts and history changes. Dedicated blob/data workers working does not
+> change that restriction. The direct path therefore uses a limited srcdoc
+> renderer, not Scramjet. Full hosted 0K is retained separately. See README
+> for compatibility gaps and the mocked-versus-live verification boundary.
+> The hosted-page premise below describes the earlier 0K architecture, not
+> a requirement of the new direct entry.
+
 This is the study behind the reframe: what 0K actually does, what the
 surrounding proxy projects do, which constraints are real, and what a
 Cod-native proxy should look like. It is intentionally not an

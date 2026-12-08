@@ -1,146 +1,64 @@
 # Cod
 
-Cod boots a web browser in a tab. It is a static page that starts
-[0K](https://github.com/abndnce/0k), a real web proxy, with a boot screen
-instead of a Linux kernel. No server of ours, no container, no WebAssembly
-Linux, no SharedArrayBuffer, no Wisp.
+Cod's CodeHS entry now opens a **direct Pulsar client**, not a hosted Cod/0K page. The self-contained entry bundles the UI, Pulsar client, libcurl.js and its WASM. Clicking Cod mounts those into a new tab using original Cod's `about:blank` mechanism.
 
-The premise is the same as before: a `file://` page cannot install a service
-worker or behave like a normal web app, but a hosted page can. Cod is that
-hosted page — served from this repository through jsDelivr — and 0K is the
-browser that runs inside it.
+## CodeHS flow
 
-## How to use Cod
+1. Load this build's `dist/bootstrap/index.js` as an ESM module in a CodeHS sandbox and press Run.
+2. The entry requests a CodeHS scalinghub runtime using the signed-in browser session. If allocation fails or times out, the button still becomes available with an explanation.
+3. Click Cod. No navigation to `dist/index.svg` or another hosted launcher occurs.
+4. With a CodeHS runtime available, Cod transfers a shell script over the spawn websocket. The script downloads the Linux x64 Pulsar server from `abndnce/pulsar`'s latest GitHub release, starts it, and reports its Nostr tunnel code back to the client.
+5. Cod connects with Pulsar, then libcurl uses the WebRTC data channels for HTTP/TLS. If starting/connecting the CodeHS tunnel fails, it tries the upstream public direct tunnel at `216.250.119.217:4393`. Settings also accepts an IP or four-character Nostr code.
 
-Cod is one ESM module, served from this repository through jsDelivr (the
-`dist/` bundle is committed for exactly this):
+Keep the CodeHS run open: it owns the client code and scalinghub connection. Container allocation requires CodeHS access, and server startup requires that container to reach GitHub. The downloaded release is mutable upstream infrastructure, not a vendored executable. Use only runtimes and networks you are authorized to use.
 
-```js
-await import(
-  'https://cdn.jsdelivr.net/gh/mightyhammerheadtree/cod-unkernel@0373aad3fffef6f005fc6badaae422c96885896a/dist/bootstrap/index.js'
-)
-```
+### Import delivery versus hosted-page blocking
 
-1. Go to https://codehs.com/explore/sandbox
-2. Replace the code with the import above
-3. Press Run
-4. Press Cod
+Use a URL for **this branch/build's** committed `dist/bootstrap/index.js`, or publish that file to an allowed module host. Once loaded, the module needs no further Cod UI, WASM, or CDN asset requests.
 
-A new tab opens on the hosted Cod SVG launcher. Cod shows its boot screen,
-starts 0K, and then 0K is the browser: enter a URL in the bar at the bottom, use
-Settings for the tunnel and local sites, and browse.
+The previous README's pinned import is the **old hosted version**, not this direct client. A new immutable import can be supplied after this work is committed/published. This change removes the hosted-page dependency; it does **not** make a blocked initial module URL reachable. If the school device also blocks the module download, its delivery still needs an allowed route. School-device behavior has not been verified here.
 
-To pin a different build, swap the commit hash for any commit on this
-repository (`dist/` is committed, so
-`https://cdn.jsdelivr.net/gh/mightyhammerheadtree/cod-unkernel@<commit>/dist/bootstrap/index.js`
-works). The entry is `dist/bootstrap/index.js`; it opens
-`dist/index.svg` next to it. SVG is the launcher because jsDelivr serves
-GitHub `.html` files as `text/plain`; an SVG document is the same trick
-0K's own jsDelivr launcher uses.
+## Why this is not simply 0K in about:blank
 
-## What is actually running
+Chromium probes confirmed that service-worker registration from the written blank tab fails with `InvalidStateError`, even when the script is an absolute same-origin URL. `document.write` may make `location.href` resemble the opener's URL without creating a normal navigated document. Changing history does not solve this. Blob and data dedicated workers work in the local probe, but cannot intercept page network requests like a service worker.
 
-0K is not a serverless way around the same-origin policy. Its pieces are:
+Therefore the direct path does **not** pretend to run Scramjet's service worker. It uses Pulsar/libcurl directly and a limited renderer:
 
-- **Scramjet** rewrites and sandboxes pages inside the browser, with a
-  service worker intercepting requests under the page's own path.
-- **libcurl.js** gives the proxy HTTPS/TLS, HTTP/2 and WebSockets inside
-  WebAssembly. TLS ends in the browser, not on the tunnel server.
-- **Pulsar** is the transport: WebRTC data channels to a tunnel server.
-  It is not Wisp. A direct tunnel is an IP address (default
-  `216.250.119.217`, Abundance's public server); a four-character code uses
-  Nostr discovery. Set it under **Settings → Pulsar tunnel**.
-- **Local sites**: a `.0k` host is served from the browser's Cache API, so
-  it works with no network at all. GitHub Pages hosts can be rerouted to a
-  CDN in Settings.
+- HTML in a sandboxed `srcdoc` frame, without `allow-same-origin`.
+- Prefetch/inlining of up to 36 static images, stylesheets, icons and classic scripts (up to 3 MB each).
+- A fetch/XHR bridge, ordinary link navigation, URL-encoded forms and basic back/forward.
+- Text and image responses can also be displayed directly.
 
-0K does not use Wisp or Ultraviolet. It *does* use Scramjet for rewriting;
-the transport under it is Pulsar, not Scramjet's usual Wisp-based setup.
+**This is not full Scramjet compatibility.** Module graphs, CSS imports/relative resources, dynamic DOM resource loads, srcset, workers, WebSockets, script-driven location navigation, multipart uploads, full XHR semantics, streaming and cancellation are not implemented. Some unhandled resource URLs still go directly to the browser/network and may be blocked. Do not treat this as a complete or leak-free proxy. Complex websites may fail. The frame's opaque origin keeps remote scripts away from the CodeHS runtime, but this is not a hardened security product.
 
-### The tunnel is the one external dependency
+The full, self-contained hosted 0K implementation is retained under `dist/0k/`, with the earlier Cod launcher at `dist/index.svg` (or `dist/index.html` on ordinary static hosts). That optional path still uses Scramjet and requires a real HTTP(S) origin and service-worker scope. See `zero-k/VENDOR.md` for upstream attribution.
 
-Browsing arbitrary websites needs a reachable Pulsar tunnel. The public
-default is community infrastructure, not a service this repository
-operates. You can run your own:
-
-```sh
-npx @abndnce/pulsar-server
-```
-
-Then put its address in Settings. If you open a tunnel to the public
-internet, take the same precautions you would for any proxy or Tor exit.
-
-## Why a hosted page at all?
-
-A `file://` document has an opaque origin: it cannot register a service
-worker, and much of the web platform treats it as untrusted. Cod's page is
-served over HTTPS from jsDelivr. 0K and its service worker live under the
-same path (`dist/0k/`), so the worker controls the browser frame and its
-rewritten pages. The launcher is an SVG because jsDelivr serves `.html`
-as `text/plain`; this is the same deployment model as 0K's own
-`cdn.jsdelivr.net` launcher — just packaged as Cod booting 0K.
-
-There are deliberately **no COOP/COEP headers**, no SharedArrayBuffer
-requirement, and no cross-origin-isolation dance. A normal static server is
-enough.
-
-## Local development
+## Develop and test
 
 ```sh
 corepack pnpm install
+corepack pnpm run check
 corepack pnpm run build
-node serve.mjs            # http://localhost:8080/
+node serve.mjs                   # http://localhost:8080/
 ```
 
-`serve.mjs` is a plain static server. Open `http://localhost:8080/` in its
-own tab; it redirects to `/dist/index.svg`, which is the real app. A plain
-HTML version is also built at `/dist/index.html` for normal static hosts.
+The local `test.html` entry uses the real button and popup, but **mocks transport with native fetch**; it does not allocate a CodeHS runtime or prove Pulsar connectivity. Hosted 0K remains available at `/dist/index.svg`.
 
-The pieces of `pnpm run build`:
+An automated browser regression test uses fixture responses:
 
-- `tsdown` builds `dist/index.js` (the boot page), `dist/bootstrap/index.js`
-  (the CodeHS launcher), and `dist/test/index.js` (the local redirect).
-- `node scripts/build-0k.mjs` installs the vendored 0K workspace if needed
-  and builds it into `dist/0k/` with its assets colocated: Scramjet, the
-  Scramjet controller, libcurl.wasm, and `sw.js`.
-- `node scripts/finalize-dist.mjs` copies the static Cod page to
-  `dist/index.html` and wraps it in `dist/index.svg` for jsDelivr.
+```sh
+CHROMIUM_PATH=/path/to/chromium corepack pnpm run test:direct
+```
 
-`pnpm run check` (svelte-check + tsc) and `pnpm run build` must pass.
+It verifies the blank-tab UI, opaque sandbox, HTML/CSS/classic JS, bridge fetch, POST forms, back and link navigation. `playwright-core` does not download a browser; supply an installed Chromium executable.
 
-## Repository layout
+Build output in `dist/` is committed for static/module delivery. The build retains the separate 0K assets and generates the direct bootstrap with embedded libcurl WASM.
 
-- `src/bootstrap/index.ts` — the CodeHS entry. It opens the hosted Cod page
-  next to the bundle; this is the website-instead-of-a-file step.
-- `src/cod/` — the Cod boot screen and its page. It frames `./0k/index.svg`
-  and shows 0K's real boot progress over `postMessage`.
-- `zero-k/` — vendored 0K source (see `zero-k/VENDOR.md` for the pinned
-  commit and local changes), including its service worker and Pulsar
-  transport.
-- `serve.mjs`, `test.html`, `src/test/index.ts` — local harness.
-- `dist/` — committed build output, so jsDelivr can serve it. It contains
-  the Cod page and the complete 0K instance.
-- `ARCHITECTURE.md` — the study behind the reframe and the plan for a
-  smaller, Cod-native proxy.
+## Verification boundary
 
-## Browser requirements
+- Type/Svelte checks and the full build pass.
+- The direct-button browser regression passes with **mocked transport**.
+- Actual signed-in CodeHS allocation, binary startup there, and school-device access have **not** been verified in this environment.
+- Public Pulsar end-to-end browsing remains unverified: the sandbox's WebRTC/UDP probe stayed at ICE `checking`. Mocked rendering tests do not establish a working public tunnel.
 
-A modern browser with service workers, WebAssembly, and WebRTC. There is no
-JSPI requirement and no shared-memory requirement. 0K's UI is tuned for
-Chromium; it will warn once in other browsers.
-
-## Status and limits
-
-- The 0K pipeline is verified end to end with local `.0k` sites: Cod boots,
-  0K reports ready, its service worker is active, and Scramjet renders a
-  proxied page with the network disabled.
-- The public Pulsar server cannot be reached from this development
-  sandbox: WebRTC stays at `iceConnectionState: "checking"` because outbound
-  UDP is blocked here. That is an environment limit, not a Cod setting. In a
-  normal browser network, 0K's direct tunnel connects; if it does not, the
-  URL bar returns a 502 explaining that the tunnel is disconnected.
-- GitHub Pages rerouting and the public tunnel depend on external services.
-
-The previous Linux/unkernel implementation is in git history. It was
-removed because it depended on SharedArrayBuffer and Wisp, neither of which
-is needed for a browser-based proxy.
+No SharedArrayBuffer, Wisp, Linux-in-WASM, gex, or app catalog is required.

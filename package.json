@@ -2,7 +2,7 @@
   "name": "gadidae",
   "type": "module",
   "version": "0.2.0",
-  "description": "Cod boots 0K, a static web proxy, in a hosted browser tab.",
+  "description": "Cod supplies a direct Pulsar client from a CodeHS runtime.",
   "license": "UNLICENSED",
   "exports": {
     ".": "./dist/bootstrap/index.js",
@@ -20,13 +20,17 @@
     "bump": "bumpp",
     "prepublishOnly": "pnpm run build",
     "build:cod": "tsdown && node scripts/finalize-dist.mjs",
-    "build:0k": "node scripts/build-0k.mjs"
+    "build:0k": "node scripts/build-0k.mjs",
+    "test:direct": "node scripts/test-direct.mjs"
   },
   "devDependencies": {
+    "@abndnce/pulsar-client": "0.0.12",
     "@tsdown/css": "^0.22.0",
     "@types/node": "^25.6.2",
     "@unocss/reset": "^66.7.0",
     "bumpp": "^11.1.0",
+    "libcurl.js": "0.7.4",
+    "playwright-core": "^1.65.2",
     "prettier-plugin-svelte": "^4.0.1",
     "svelte": "^5.55.9",
     "svelte-check": "^4.4.8",
