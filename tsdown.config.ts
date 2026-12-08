@@ -30,6 +30,7 @@ const shared = {
   loader: {
     '.svg': 'text',
     '.webp': 'dataurl',
+    '.wasm': 'dataurl',
   },
 } as const;
 
@@ -44,8 +45,8 @@ export default defineConfig([
   },
   {
     ...shared,
-    // bootstrap: the CodeHS sandbox entry, which opens the Cod page.
-    // test: the local harness redirect to that page.
+    // bootstrap: self-contained CodeHS entry, including Pulsar and libcurl.
+    // test: local harness with mocked transport (no CodeHS allocation).
     entry: ['src/bootstrap/index.ts', 'src/test/index.ts'],
     clean: false,
   },

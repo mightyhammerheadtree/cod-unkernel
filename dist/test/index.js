@@ -1,1 +1,1 @@
-location.replace(new URL(`./dist/index.svg`,location.href));
+globalThis.__COD_TEST__={mount:{initialInput:`${location.origin}/README.md`,testRequest:async(e,t)=>{let n=await fetch(e,{method:t.method,headers:t.headers,body:t.body,signal:t.signal});return{status:n.status,statusText:n.statusText,headers:[...n.headers],body:new Uint8Array(await n.arrayBuffer()),url:n.url||e}}}},await import(`../bootstrap/index.js`);
